@@ -18,7 +18,8 @@ OPTIONS = {
     'life': ('생명력', '생명', 'life'), 'mana': ('마나', 'mana'), 'dex': ('민첩', 'dexterity'),
     'str': ('힘', 'strength'), 'vit': ('활력', 'vitality'), 'energy': ('마력', 'energy'),
     'mf': ('매직 아이템 발견', '마법 아이템 발견', 'magic items', 'magic ltems', '매찬'), 'gf': ('골드 발견', 'extra gold', '금화 획득', '괴물에게서 얻는 금화'),
-    'def': ('방어력', 'defense'), 'dmg': ('피해', 'damage'), 'sockets': ('소켓', '홈', 'socket', 'socketed'),
+    'def': ('방어력', 'defense'), 'max_dmg': ('최대 피해', 'maximum damage', '맥뎀'), 'min_dmg': ('최소 피해', 'minimum damage', '민뎀'),
+    'dmg': ('피해', 'damage'), 'cb': ('강타 확률', 'crushing blow'), 'sockets': ('소켓', '홈', 'socket', 'socketed'),
     'skills': ('모든 기술', 'all skills', 'aii skills'), 'class_skills': ('직업 기술', 'class skills'), 'aura': ('오라', 'aura'),
     'level': ('요구 레벨', '필요 레벨', 'required level', 'level required', 'required levei'), 'durability': ('내구도', 'durability'),
     'qty': ('수량', 'quantity', 'stack size'), 'dr': ('피해 감소', 'damage reduced'),
@@ -97,7 +98,7 @@ def option_key(name):
     if re.search(r'필요\s*힘|필요\s*민첩|required strength|required dexterity|requirements', x):
         return compact(x)
     c = compact(x)
-    if c.startswith(('적의','대상의','악마에게주는','언데드에게주는')) or '캐릭터레벨에비례' in c or 'basedoncharacterlevel' in c or re.fullmatch(r'(?:한손|양손|강타|화염|냉기|번개|마법)피해(?:추가)?', c):
+    if c.startswith(('적의','대상의','악마에게주는','언데드에게주는')) or '캐릭터레벨에비례' in c or 'basedoncharacterlevel' in c or re.fullmatch(r'(?:한손|양손|화염|냉기|번개|마법)피해(?:추가)?', c) or re.search(r'(?:최소|최대)(?:화염|냉기|번개|독)피해|(?:minimum|maximum)(?:fire|cold|lightning|poison)damage', c):
         return c
     if re.search(r'피해\s*[+−-]?\s*\d+\s*%\s*증가', x):
         return 'ed'

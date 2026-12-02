@@ -621,6 +621,14 @@ def parse_cube_api_items(payload, observed, *, completed=False):
                 key = 'passive_fire_mastery'
             elif '피해 +' == fko.strip() or mko.strip() == '피해 +$0':
                 key = 'dmg'
+            elif '최대 피해' in fko or '최대 피해' in mko:
+                key = 'max_dmg'
+            elif '최소 피해' in fko or '최소 피해' in mko:
+                key = 'min_dmg'
+            elif '전투 지시' in fko or '전투 지시' in mko or '전투 지시' in rtxt:
+                key = 'oskill:Battle Orders'
+            elif '강타' in fko or '강타' in mko:
+                key = 'cb'
             elif '방어력 +$0' == mko.strip():
                 key = 'bonus_def'
             elif '방어력 +$0% 증가' == mko.strip() or '방어력 증가' in fko:
@@ -641,7 +649,7 @@ def parse_cube_api_items(payload, observed, *, completed=False):
             else:
                 key = option_key(rtxt or mko or fko)
             if key:
-                if key.startswith('class_skills'):
+                if key.startswith(('class_skills', 'skill_')):
                     opts[key] = max(opts.get(key, 0.0), val)
                 else:
                     opts[key] = val

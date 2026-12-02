@@ -18,6 +18,7 @@ from sites import ADAPTERS, Engine
 from traderie import TERMS_NOTICE, roll_filters
 from ocr import load_image, recognize, MAX_PIXELS
 from pricing import item_key_rolls, score_listing, summarize_prices
+from appraisal import appraise_item
 from variable_only import filter_value, reconcile
 
 from widgets import CleanStyle, Help, SPEC, STYLE, Chart, card, table, fill, combo, choices, choose, wraptext, export_csv, helpwrap, help_header
@@ -200,15 +201,16 @@ class Window(QMainWindow):
         sub=QLabel('아이템 스샷 인식  ·  카오스큐브 / 트레더리 시세 비교'); sub.setObjectName('sub')
         bar.addWidget(title); bar.addWidget(sub,1); bar.addWidget(button('설정',self.show_settings)); main.addWidget(header)
         self.tabs=QTabWidget(); main.addWidget(self.tabs,1)
-        self.search_page=self.build_search(); self.result_page=self.build_result(); self.history_page=self.build_history(); self.runs_page=self.build_runs()
-        for name,w in [('검색',self.search_page),('결과',self.result_page),('예전 시세',self.history_page),('검색 기록',self.runs_page)]: self.tabs.addTab(w,name)
-        for i,(id,desc) in enumerate([('C-80','검색 조건과 인식'),('C-100','통합 표'),('C-135','분리 시세'),('C-140','로컬 검색 기록')]):
-            self.tabs.setTabToolTip(i,desc); self.tabs.tabBar().setTabButton(i,QTabBar.ButtonPosition.RightSide,Help(id))
+        self.search_page=self.build_search(); self.result_page=self.build_result(); self.appraisal_page=self.build_appraisal(); self.history_page=self.build_history(); self.runs_page=self.build_runs()
+        for name,w in [('검색',self.search_page),('결과',self.result_page),('아이템 판별',self.appraisal_page),('예전 시세',self.history_page),('검색 기록',self.runs_page)]: self.tabs.addTab(w,name)
+        for idx,id,desc in [(0,'C-80','검색 조건과 인식'),(1,'C-100','통합 표'),(3,'C-135','분리 시세'),(4,'C-140','로컬 검색 기록')]:
+            self.tabs.setTabToolTip(idx,desc); self.tabs.tabBar().setTabButton(idx,QTabBar.ButtonPosition.RightSide,Help(id))
+        self.tabs.setTabToolTip(2,'필수 컷라인 기준 득템·거래가능·내수·환 판별 및 옵션별 최대 수치 비교')
         self.tabs.currentChanged.connect(self.change_page)
         self.status=wraptext('Ctrl+V로 아이템 스샷을 붙여넣거나 이미지를 끌어다 놓으세요.'); self.status.setProperty('muted',True)
         self.progress=QProgressBar(); self.progress.setRange(0,1); self.progress.setValue(0); self.progress.setTextVisible(False); self.progress.setFixedWidth(100)
         self.cache=QLabel(''); self.cache.setProperty('muted',True); main.addWidget(hbox(helpwrap(self.status,'C-83'),self.progress,helpwrap(self.cache,'C-84')))
-        self.update_summary(); self.update_enabled(); self.update_result()
+        self.update_summary(); self.update_enabled(); self.update_result(); self.update_appraisal()
 
     def set_conf_badge(self, text):
         self.conf.setText(text)
@@ -257,6 +259,7 @@ class Window(QMainWindow):
         b.addWidget(hbox(helpwrap(button('상세 수정',self.edit),'C-18'),helpwrap(button('옵션 추가',self.add_option),'C-17'),helpwrap(self.retry,'C-21'),helpwrap(button('원문 보기',lambda:self.raw.setVisible(not self.raw.isVisible())),'C-20')))
         self.ko.editingFinished.connect(lambda:self.map_name('ko')); self.en.editingFinished.connect(lambda:self.map_name('en')); self.kind.currentIndexChanged.connect(self._user_edited)
         self.ko.textEdited.connect(self._user_edited); self.en.textEdited.connect(self._user_edited); self.base.textEdited.connect(self._user_edited)
+        self.sockets.valueChanged.connect(self._user_edited); self.eth.toggled.connect(self._user_edited)
         self.ko.textChanged.connect(self.update_enabled); self.en.textChanged.connect(self.update_enabled); self.opt.cellChanged.connect(self._opt_edited)
         QShortcut(QKeySequence('Ctrl+V'),self).activated.connect(self.paste_image)
 
@@ -366,6 +369,100 @@ class Window(QMainWindow):
             a=QAction(label,columns); a.setCheckable(True); a.setChecked(True); a.toggled.connect(lambda val, idx=i:self.result.setColumnHidden(idx,not val)); columns.addAction(a)
         col=button('표시 컬럼 ▾'); col.setMenu(columns)
         l.addWidget(hbox(helpwrap(self.openrow,'C-110'),helpwrap(self.csv,'C-117'),helpwrap(self.refresh,'C-118'),helpwrap(col,'C-112'))); return w
+
+    def build_appraisal(self):
+        w=QWidget(); l=vbox(w); l.setContentsMargins(0,12,0,6); l.setSpacing(10)
+        # Verdict banner card
+        self.appr_card=QFrame(); self.appr_card.setObjectName('card')
+        cl=vbox(self.appr_card); cl.setContentsMargins(14,12,14,12); cl.setSpacing(6)
+        top_row=QHBoxLayout(); top_row.setContentsMargins(0,0,0,0); top_row.setSpacing(10)
+        self.appr_badge=QLabel('판별 대기')
+        self.appr_badge.setStyleSheet('font-size:15px;font-weight:700;padding:5px 12px;border:2px solid #808080;background:#eeeeee;color:#000000;')
+        self.appr_slot=QLabel(''); self.appr_slot.setStyleSheet('font-size:13px;font-weight:700;color:#000080;')
+        top_row.addWidget(self.appr_badge,0); top_row.addWidget(self.appr_slot,1)
+        cl.addLayout(top_row)
+        self.appr_summary=wraptext('스크린샷을 붙여넣거나 아이템을 입력하면 필수 컷라인 기준 판별 결과가 표시됩니다.')
+        self.appr_summary.setStyleSheet('font-size:13px;font-weight:600;color:#000000;')
+        cl.addWidget(self.appr_summary)
+        self.appr_guard=wraptext('')
+        self.appr_guard.setStyleSheet('font-size:12px;font-weight:700;color:#7a003c;background:#fde8ef;border:1px solid #c2185b;padding:5px 8px;')
+        self.appr_guard.hide()
+        cl.addWidget(self.appr_guard)
+        l.addWidget(self.appr_card)
+
+        # Checklist of breakpoint reasons + stat-vs-max table in vertical splitter
+        split=QSplitter(Qt.Orientation.Vertical)
+        rbox,rb=card('판별 근거 · 필수 컷라인 체크','비싼 아이템을 잘못 버리지 않도록 핵심 컷라인과 특수 고가 보호 규칙을 함께 점검합니다')
+        self.appr_reasons=QPlainTextEdit(); self.appr_reasons.setReadOnly(True); self.appr_reasons.setMinimumHeight(96)
+        self.appr_reasons.setStyleSheet('background:#ffffff;color:#000000;font-size:12px;')
+        rb.addWidget(self.appr_reasons,1)
+        split.addWidget(rbox)
+
+        sbox,sb=card('옵션별 수치 vs 최대 수치 비교','현재 수치와 이 아이템/부위에서 붙을 수 있는 최대 수치(범위)·달성률·가격 영향을 비교합니다')
+        self.appr_table=table(['옵션명','현재 수치','이 부위/아이템 최대치(범위)','달성률','등급','가격 영향 · 해설'])
+        self.appr_table.horizontalHeader().setStretchLastSection(False)
+        for i,width in enumerate((150,90,190,68,86,320)): self.appr_table.setColumnWidth(i,width)
+        self.appr_table.horizontalHeader().setSectionResizeMode(5,QHeaderView.ResizeMode.Stretch)
+        sb.addWidget(self.appr_table,1)
+        split.addWidget(sbox)
+        split.setStretchFactor(0,2); split.setStretchFactor(1,4)
+        l.addWidget(split,1)
+
+        note=wraptext('※ 판별은 디아2 주요 거래 컷라인 기준의 참고 가이드입니다. PVP·저렙듀얼(LLD)·특수 크래프트·신규 메타 아이템은 반드시 결과 탭과 거래소 매물을 함께 확인하세요.')
+        note.setProperty('muted',True); l.addWidget(note)
+        l.addWidget(hbox(button('판별 결과 복사',self.copy_appraisal),button('결과 탭 보기',lambda:self.tabs.setCurrentWidget(self.result_page)),button('검색 탭으로',lambda:self.tabs.setCurrentWidget(self.search_page))))
+        return w
+
+    def update_appraisal(self,*_):
+        if not hasattr(self,'appr_table'): return
+        item=self.read_item()
+        appr=appraise_item(item)
+        self._last_appraisal=appr
+        self.appr_badge.setText(appr.label)
+        self.appr_badge.setStyleSheet(f'font-size:14px;font-weight:700;padding:5px 12px;border:2px solid {appr.fg};background:{appr.bg};color:{appr.fg};')
+        self.appr_slot.setText(appr.slot_label)
+        self.appr_summary.setText(appr.summary)
+        if appr.safeguards:
+            self.appr_guard.setText('⚠ 고가 보호 감지 (환 판정 금지): ' + ' · '.join(appr.safeguards))
+            self.appr_guard.show()
+        else:
+            self.appr_guard.hide()
+        lines=[f'[{tag}] {text}' for tag,text in appr.reasons]
+        for g in appr.safeguards:
+            lines.append(f'[고가 보호] {g}')
+        self.appr_reasons.setPlainText('\n'.join(lines) if lines else '옵션이 인식되면 필수 컷라인 충족 여부와 판별 사유가 여기에 표시됩니다.')
+        rows=[[s.label, s.value_text, s.range_text, (f'{s.pct}%' if s.pct is not None else '-'), s.grade, s.impact] for s in appr.stats]
+        fill(self.appr_table, rows)
+        for i,s in enumerate(appr.stats):
+            self.appr_table.item(i,1).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.appr_table.item(i,3).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.appr_table.item(i,4).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if s.missing_required or s.grade=='미달':
+                for c in range(6):
+                    self.appr_table.item(i,c).setBackground(QBrush(QColor('#fde8ef')))
+                    self.appr_table.item(i,c).setForeground(QBrush(QColor('#9b1c1c')))
+            elif s.grade=='최상(으뜸)':
+                self.appr_table.item(i,4).setForeground(QBrush(QColor('#0f5132')))
+                f=self.appr_table.item(i,4).font(); f.setBold(True); self.appr_table.item(i,4).setFont(f)
+            elif s.grade=='상급':
+                self.appr_table.item(i,4).setForeground(QBrush(QColor('#000080')))
+                f=self.appr_table.item(i,4).font(); f.setBold(True); self.appr_table.item(i,4).setFont(f)
+
+    def copy_appraisal(self):
+        appr=getattr(self,'_last_appraisal',None)
+        if not appr: return
+        parts=[f'[{appr.label}] {appr.slot_label}', appr.summary]
+        if appr.safeguards:
+            parts.append('고가 보호: ' + ' / '.join(appr.safeguards))
+        for tag,txt in appr.reasons:
+            parts.append(f'- [{tag}] {txt}')
+        if appr.stats:
+            parts.append('옵션별 최대치 비교:')
+            for s in appr.stats:
+                pct_s = f' ({s.pct}% · {s.grade})' if s.pct is not None else f' ({s.grade})'
+                parts.append(f'  · {s.label}: {s.value_text} / {s.range_text}{pct_s}')
+        QApplication.clipboard().setText('\n'.join(parts))
+        self.status.setText('아이템 판별 결과를 클립보드에 복사했습니다.')
 
     def build_history(self):
         w=QWidget(); l=vbox(w); l.setContentsMargins(0,10,0,6); self.h_title=wraptext(''); l.addWidget(self.h_title)
@@ -503,11 +600,13 @@ class Window(QMainWindow):
     def _user_edited(self, *_):
         if not self.map_busy:
             self.item_gen += 1
+            self.update_appraisal()
         self.update_enabled()
 
     def _opt_edited(self, *_):
         if not self.map_busy:
             self.item_gen += 1
+            self.update_appraisal()
         self.fill_options()
 
     def run_ocr(self):
@@ -537,7 +636,7 @@ class Window(QMainWindow):
         self.ko.setText(item.ko); self.en.setText(item.en); choose(self.kind,item.kind); self.base.setText(item.base); self.sockets.setValue(item.sockets); self.eth.setChecked(item.ethereal); fill_item_options(self.opt,item)
         self.raw.setPlainText(item.raw); self.set_conf_badge('신뢰도 '+item.confidence); self.map_busy=False
         if hasattr(self,'option_choice'): self.option_choice.clear()
-        self.fill_options(); self.update_enabled()
+        self.fill_options(); self.update_enabled(); self.update_appraisal()
 
     def map_name(self,source):
         if self.map_busy:return
@@ -726,6 +825,8 @@ class Window(QMainWindow):
         elif score and score.roll_text:
             base_title=title.split(' · ',1)[0] if (r.site=='chaoscube' and ' · ' in title) else title
             title=base_title+'  |  '+score.roll_text
+        if score and score.tier_note:
+            title=f'[티어 다름: {score.tier_note}] '+title
         if score and score.similarity is not None:
             title=f'[유사 {score.similarity}%] '+title
         return title
@@ -771,7 +872,9 @@ class Window(QMainWindow):
             self.result.item(i,9).setForeground(QBrush(QColor('#0000ee')))
             self.result.item(i,9).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             sc=self.scores.get((r.site,r.id))
-            if sc and sc.similarity is not None:
+            if sc and sc.tier_note:
+                self.result.item(i,5).setForeground(QBrush(QColor('#8a4b00')))
+            elif sc and sc.similarity is not None:
                 if sc.similarity>=80:
                     self.result.item(i,5).setForeground(QBrush(QColor('#0f5132')))
                 elif sc.similarity>=65:
@@ -808,8 +911,10 @@ class Window(QMainWindow):
                              '래더·모드·기기 및 옵션 범위를 완화했습니다.')+' 검색 버튼을 다시 누르세요.')
 
     def change_page(self,index):
-        if index==2:self.update_history()
-        elif index==3:self.update_runs()
+        page=self.tabs.widget(index)
+        if page is self.appraisal_page:self.update_appraisal()
+        elif page is self.history_page:self.update_history()
+        elif page is self.runs_page:self.update_runs()
 
     def open_completed(self, row):
         if 0 <= row < len(self.completed_visible):
@@ -1029,7 +1134,7 @@ def main():
     if '--check-startup' in sys.argv:
         def check():
             print(f'GUI visible={window.isVisible()} tabs={window.tabs.count()} data={store.path.name}',flush=True)
-            app.exit(0 if window.isVisible() and window.tabs.count()==4 else 2)
+            app.exit(0 if window.isVisible() and window.tabs.count()==5 else 2)
         QTimer.singleShot(320,check)
     return app.exec()
 

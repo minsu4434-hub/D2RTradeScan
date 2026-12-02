@@ -6,38 +6,92 @@ from statistics import median
 from model import LABELS, OPTIONS, SITES, compact, item_rolls, number, option_key
 from game_data import NAMED, load_game
 
-# Price-driving weights by canonical stat key (higher = stronger impact on D2R market price).
-CLASS_SKILL_RULES = (
-    ('class_skills_warlock', '악마술사 스킬', ('악마술사', '기괴', '혼돈', '악마기술', 'warlock', 'eldritch')),
-    ('class_skills_sor', '원소술사 스킬', ('원소술사', '소서리스', '번개기술', '화염기술', '냉기기술', 'sorceress')),
-    ('class_skills_pal', '성기사 스킬', ('성기사', '팔라딘', '공격오라', '방어오라', 'paladin')),
-    ('class_skills_nec', '강령술사 스킬', ('강령술사', '네크로맨서', '독과뼈', '저주', 'necromancer')),
-    ('class_skills_dru', '드루이드 스킬', ('드루이드', '변신기술', '회오리바람', 'druid')),
-    ('class_skills_bar', '야만용사 스킬', ('야만용사', '바바리안', '함성', '전투숙련', 'barbarian')),
-    ('class_skills_asn', '암살자 스킬', ('암살자', '어쌔신', '덫기술', '무술', '그림자단련', 'assassin')),
-    ('class_skills_ama', '아마존 스킬', ('아마존', '창과투창', '활과쇠뇌', '지속효과', 'amazon')),
+# Distinct skill-tree and class-skill rules (checked in order: specific trees BEFORE whole-class skills)
+SKILL_TREE_RULES = (
+    ('skill_warlock_eldritch', '기괴 기술', ('기괴', 'eldritch')),
+    ('skill_warlock_demon', '악마 기술', ('악마기술', 'demonskills')),
+    ('skill_warlock_chaos', '혼돈 기술', ('혼돈', 'chaosskills')),
+    ('skill_sor_fire', '화염 기술', ('화염기술', 'fireskills')),
+    ('skill_sor_ltng', '번개 기술', ('번개기술', 'lightningskills')),
+    ('skill_sor_cold', '냉기 기술', ('냉기기술', 'coldskills')),
+    ('skill_pal_combat', '성기사 전투', ('전투기술성기사', '전투기술팔라딘', 'combatskillspaladin')),
+    ('skill_pal_off', '공격 오라', ('공격오라', 'offensiveauras')),
+    ('skill_pal_def', '방어 오라', ('방어오라', 'defensiveauras')),
+    ('skill_ama_bow', '활과 쇠뇌', ('활과쇠뇌', 'bowandcrossbow')),
+    ('skill_ama_pass', '지속효과', ('지속효과', 'passiveandmagic')),
+    ('skill_ama_jav', '창과 투창', ('창과투창', 'javelinandspear')),
+    ('skill_asn_trap', '덫 기술', ('덫기술', '덫암살자', 'traps')),
+    ('skill_asn_shadow', '그림자 단련', ('그림자단련', 'shadowdisciplines')),
+    ('skill_asn_ma', '무술', ('무술', 'martialarts')),
+    ('skill_nec_curse', '저주', ('저주', 'curses')),
+    ('skill_nec_pb', '독과 뼈', ('독과뼈', 'poisonandbone')),
+    ('skill_nec_sum', '강령 소환', ('소환기술강령', '소환기술네크', 'summoningskillsnecromancer')),
+    ('skill_bar_combat', '야만 전투', ('전투기술야만', '전투기술바바', 'combatskillsbarbarian')),
+    ('skill_bar_warcries', '함성', ('함성기술', '함성야만', '함성바바', 'warcries')),
+    ('skill_bar_mastery', '전투 숙련', ('전투숙련', 'combatmasteries', 'masteries')),
+    ('skill_dru_sum', '드루 소환', ('소환기술드루', 'summoningskillsdruid')),
+    ('skill_dru_shape', '변신 기술', ('변신기술', 'shapeshifting')),
+    ('skill_dru_elem', '원소 기술', ('원소기술', 'elementalskills', 'elemental')),
 )
+
+CLASS_SKILL_RULES = (
+    ('class_skills_warlock', '악마술사 스킬', ('악마술사', 'warlock')),
+    ('class_skills_sor', '원소술사 스킬', ('원소술사', '소서리스', 'sorceress')),
+    ('class_skills_pal', '성기사 스킬', ('성기사', '팔라딘', 'paladin')),
+    ('class_skills_nec', '강령술사 스킬', ('강령술사', '네크로맨서', 'necromancer')),
+    ('class_skills_dru', '드루이드 스킬', ('드루이드', 'druid')),
+    ('class_skills_bar', '야만용사 스킬', ('야만용사', '바바리안', 'barbarian')),
+    ('class_skills_asn', '암살자 스킬', ('암살자', '어쌔신', 'assassin')),
+    ('class_skills_ama', '아마존 스킬', ('아마존', 'amazon')),
+)
+
+INDIVIDUAL_SKILL_EXCLUSIONS = ('전투의함성', 'battlecry', '전투지시', 'battleorders', '전투명령', 'battlecommand')
+ALL_SKILL_KEYS = frozenset([k for k, _, _ in SKILL_TREE_RULES] + [k for k, _, _ in CLASS_SKILL_RULES] + ['class_skills'])
+CANONICAL_CHECK_ALIASES = {
+    'item_fasterattackrate': 'ias',
+    'item_fastercastrate': 'fcr',
+    'item_fasterhitrecovery': 'fhr',
+    'item_fastermovevelocity': 'frw',
+    'item_normaldamage': 'dmg',
+    'item_magicbonus': 'mf',
+    'item_goldbonus': 'gf',
+    'item_crushingblow': 'cb',
+}
 
 
 def class_skill_key(text, context=''):
-    """Return a class-specific skill key (e.g. 'class_skills_warlock') so different classes never collide."""
+    """Return a specific skill-tree key (e.g. 'skill_sor_ltng') or class-skill key (e.g. 'class_skills_sor')."""
     blob = compact(text)
+    if any(ex in blob for ex in INDIVIDUAL_SKILL_EXCLUSIONS):
+        return f'staffmod:{blob}'
+    for key, _, needles in SKILL_TREE_RULES:
+        if any(n in blob for n in needles):
+            return key
     for key, _, needles in CLASS_SKILL_RULES:
         if any(n in blob for n in needles):
             return key
     if context:
         cblob = compact(context)
+        for key, _, needles in SKILL_TREE_RULES:
+            if any(n in cblob for n in needles):
+                return key
         for key, _, needles in CLASS_SKILL_RULES:
             if any(n in cblob for n in needles):
                 return key
     return 'class_skills'
 
 
+def is_skill_key(key):
+    return key in ALL_SKILL_KEYS or key.startswith(('skill_', 'class_skills'))
+
+
 ROLL_WEIGHTS = {
     'skills': 3.6, 'class_skills': 3.5, 'dmg': 3.5, 'fcr': 3.4, 'aura': 3.5,
+    'oskill': 3.2, 'oskill:Battle Orders': 3.5,
+    **{k: 3.5 for k, _, _ in SKILL_TREE_RULES},
     **{k: 3.5 for k, _, _ in CLASS_SKILL_RULES},
-    'sockets': 3.2, 'bonus_def': 3.2, '@res': 3.1, 'oskill': 3.2,
-    'ias': 3.0, 'mf': 3.0, 'ed': 3.0, 'dr': 3.0,
+    'sockets': 3.2, 'bonus_def': 3.2, '@res': 3.1, 'cb': 3.0,
+    'ias': 3.0, 'mf': 3.0, 'ed': 3.0, 'dr': 3.0, 'max_dmg': 2.8, 'min_dmg': 2.2,
     'passive_ltng_pierce': 3.5, 'passive_cold_pierce': 3.5, 'passive_fire_pierce': 3.5,
     'passive_ltng_mastery': 3.0, 'passive_cold_mastery': 3.0, 'passive_fire_mastery': 3.0,
     'life': 2.7, 'frw': 2.6, 'str': 2.5, 'edef': 2.5, 'dex': 2.4,
@@ -50,11 +104,14 @@ ROLL_WEIGHTS = {
 }
 
 SHORT_LABELS = {
-    'ias': '공속', 'dmg': '피해', 'fcr': '패캐', 'mf': '매찬', 'gf': '골찬',
+    'ias': '공속', 'dmg': '피해', 'max_dmg': '최대 피해', 'min_dmg': '최소 피해', 'cb': '강타',
+    'fcr': '패캐', 'mf': '매찬', 'gf': '골찬',
     '@res': '올레', 'ed': '증뎀', 'edef': '방증', 'bonus_def': '추방', 'def': '방어',
     'dr': '피감', 'fhr': '패힛', 'frw': '달려', 'ar': '명중', 'life': '생명',
     'mana': '마나', 'str': '힘', 'dex': '민첩', 'vit': '활력', 'energy': '마력',
     'sockets': '홈', 'skills': '올스킬', 'class_skills': '직업스킬', 'aura': '오라',
+    'oskill:Battle Orders': '전투 지시(BO)',
+    **{k: lbl for k, lbl, _ in SKILL_TREE_RULES},
     **{k: lbl for k, lbl, _ in CLASS_SKILL_RULES},
     'heal_kill': '적처생', 'mana_kill': '적처마', 'flat_dr': '물피감',
     'magic_damage_reduction': '마피감',
@@ -103,6 +160,7 @@ class MatchScore:
     total_key: int
     same_base: bool | None
     roll_text: str
+    tier_note: str = ''
 
 
 def short_label(key, fallback=''):
@@ -155,7 +213,15 @@ def _item_option_map(item):
             k = 'heal_kill'
         elif c == '적처치시마나':
             k = 'mana_kill'
-        elif ('기술' in c and ('전용' in c or '레벨' in c or c.endswith('기술') or '기술+' in label or '기술 +' in label)) and not c.startswith('모든기술'):
+        elif '전투지시' in c or 'battle orders' in label.casefold():
+            k = 'oskill:Battle Orders'
+        elif (
+            (('기술' in c and ('전용' in c or '레벨' in c or c.endswith('기술') or '기술+' in label or '기술 +' in label))
+             or ('skill' in label.casefold() and 'all skills' not in label.casefold())
+             or any(t in c for t in ('공격오라', '방어오라', '함성', '저주', '무술', '그림자단련', '전투숙련', '독과뼈', '창과투창', '활과쇠뇌', '지속효과', '변신기술', '덫'))
+             or any(t in label.casefold() for t in ('traps (', 'curses (', 'warcries (', 'martial arts (', 'shadow disciplines (', 'offensive auras (', 'defensive auras (')))
+            and not c.startswith('모든기술')
+        ):
             k = class_skill_key(label, item.raw)
         elif '생명력흡수' in c or 'life stolen' in label.casefold():
             k = 'lifedrainmindam'
@@ -165,16 +231,19 @@ def _item_option_map(item):
             continue
         else:
             k = option_key(label)
-        if k.startswith('class_skills'):
+        k = CANONICAL_CHECK_ALIASES.get(k, k)
+        if is_skill_key(k):
             values[k] = max(values.get(k, 0.0), val)
         else:
             values.setdefault(k, val)
         units.setdefault(k, unit)
-    for k, rec in (item.option_checks or {}).items():
-        if rec.get('status') == 'variable' and rec.get('value') is not None:
-            ck = {'item_fasterattackrate': 'ias', 'item_normaldamage': 'dmg'}.get(k, k)
-            values[ck] = float(rec['value'])
-            units.setdefault(ck, rec.get('unit', ''))
+    # Only fall back to option_checks when item.options is empty (manual edits in item.options are authoritative!)
+    if not item.options:
+        for k, rec in (item.option_checks or {}).items():
+            if rec.get('status') == 'variable' and rec.get('value') is not None:
+                ck = CANONICAL_CHECK_ALIASES.get(k, k)
+                values[ck] = float(rec['value'])
+                units.setdefault(ck, rec.get('unit', ''))
     return values, units
 
 
@@ -186,7 +255,7 @@ def item_key_rolls(item):
     seen = set()
     if specs:
         for key, spec in specs.items():
-            ck = {'item_fasterattackrate': 'ias', 'item_normaldamage': 'dmg'}.get(key, key)
+            ck = CANONICAL_CHECK_ALIASES.get(key, key)
             val = values.get(ck)
             if val is None:
                 val = values.get(key)
@@ -238,7 +307,14 @@ def _listing_val(listing, key):
     # Check common aliases stored in listing.options
     alt = {
         'ias': ('item_fasterattackrate',),
+        'fcr': ('item_fastercastrate',),
+        'fhr': ('item_fasterhitrecovery',),
+        'frw': ('item_fastermovevelocity',),
+        'mf': ('item_magicbonus',),
+        'gf': ('item_goldbonus',),
         'dmg': ('item_normaldamage',),
+        'cb': ('item_crushingblow',),
+        'oskill:Battle Orders': ('oskill', '전투지시'),
         'passive_pois_pierce': ('적의독저항',),
         'bonus_def': ('추가방어력',),
         'heal_kill': ('적처치시생명력',),
@@ -287,8 +363,11 @@ def format_listing_rolls(listing, key_rolls):
 
 
 def score_listing(listing, item, key_rolls):
-    """Score how close a listing's key rolls and traits are to the scanned item (0-100)."""
+    """Score how close a listing's key rolls and traits are to the scanned item (0-100), enforcing tier/breakpoint caps."""
+    from appraisal import listing_tier_gap
     roll_text = format_listing_rolls(listing, key_rolls)
+    tier_gap = listing_tier_gap(listing, item)
+    tier_note = tier_gap.reason if tier_gap else ''
     same_base = None
     if item.kind == 'runeword' and item.base:
         my_bases = {compact(s) for s in item.base.split('/') if compact(s)}
@@ -298,8 +377,14 @@ def score_listing(listing, item, key_rolls):
             same_base = any(compact(n) in my_bases for n in listing.names)
     if not key_rolls:
         if same_base is True:
-            return MatchScore(85, 0, 0, True, roll_text)
-        return MatchScore(None, 0, 0, same_base, roll_text)
+            base_score = min(85, tier_gap.cap) if tier_gap else 85
+            return MatchScore(base_score, 0, 0, True, roll_text, tier_note=tier_note)
+        return MatchScore(None, 0, 0, same_base, roll_text, tier_note=tier_note)
+    # Reject explicitly incompatible class/tree skills (e.g. Cold vs Lightning GC, Amazon vs Assassin gloves)
+    my_skills = {kr.key for kr in key_rolls if is_skill_key(kr.key)}
+    l_skills = {k for k, v in (listing.options or {}).items() if is_skill_key(k) and (number(v) or 0) > 0}
+    if my_skills and l_skills and not (my_skills & l_skills):
+        return MatchScore(None, 0, len(key_rolls), same_base, roll_text, tier_note='다른 직업/트리 스킬')
     sim_num = sim_den = 0.0
     matched = 0
     matched_major = False
@@ -322,17 +407,17 @@ def score_listing(listing, item, key_rolls):
         sim_num += stat_sim * kr.weight
         sim_den += kr.weight
     if sim_den <= 0:
-        return MatchScore(None, 0, len(key_rolls), same_base, roll_text)
+        return MatchScore(None, 0, len(key_rolls), same_base, roll_text, tier_note=tier_note)
     total_w = sum(kr.weight for kr in key_rolls)
     coverage = (sim_den / total_w) if total_w > 0 else 1.0
     # Named items with multiple major price-driving rolls require at least one major roll and adequate coverage.
     if item.kind in NAMED and has_major and (not matched_major or coverage < 0.35):
-        return MatchScore(None, matched, len(key_rolls), same_base, roll_text)
+        return MatchScore(None, matched, len(key_rolls), same_base, roll_text, tier_note=tier_note)
     score = 100.0 * (sim_num / sim_den)
     if len(key_rolls) >= 2 and coverage < 1.0:
         if item.kind in NAMED:
             score *= (0.70 + 0.30 * coverage)
-        elif len(key_rolls) >= 3:
+        else:
             score *= (0.55 + 0.45 * coverage)
     if has_major and not matched_major:
         score = min(score, 75.0)
@@ -341,7 +426,10 @@ def score_listing(listing, item, key_rolls):
         score = max(0.0, score - 12.0)
     if 'ethereal' in (listing.options or {}) and bool(listing.options['ethereal']) != bool(item.ethereal):
         score = max(0.0, score - 15.0)
-    return MatchScore(int(round(score)), matched, len(key_rolls), same_base, roll_text)
+    # Hard-cap similarity when listing and item sit on different price-cliff tiers (e.g. 2os vs 0os, 35 FCR vs 32 FCR, 20 FCR vs none)
+    if tier_gap is not None:
+        score = min(score, float(tier_gap.cap))
+    return MatchScore(int(round(score)), matched, len(key_rolls), same_base, roll_text, tier_note=tier_note)
 
 
 def summarize_prices(rows, item, key_rolls, scores):
@@ -411,5 +499,10 @@ def summarize_prices(rows, item, key_rolls, scores):
             parts.append(f"같은 베이스({base_ko}) 매물 없음 · 타 베이스 참고가")
         else:
             parts.append(f"같은 베이스({base_ko}) {same_b}건 포함")
+
+    from appraisal import appraise_item
+    appr = appraise_item(item)
+    if appr.short_warning:
+        parts.append(f'⚠ {appr.short_warning} (아이템 판별 탭 확인)')
 
     return my_line, '  |  '.join(parts)

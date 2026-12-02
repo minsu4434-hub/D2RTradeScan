@@ -96,13 +96,14 @@ AFFIX_PROPERTIES = {
     401: ('poison_res', 'poison resist +{{value}}%'),
     402: ('sockets', 'socketed ({{value}})'),
     403: ('class_skills_bar', '+{{value}} to barbarian skill levels'),
-    404: ('class_skills_bar', '+{{value}} to combat skills (barbarian only)'),
-    406: ('class_skills_bar', '+{{value}} to warcries (barbarian only)'),
-    408: ('class_skills_asn', '+{{value}} to traps (assassin only)'),
-    409: ('class_skills_asn', '+{{value}} to shadow disciplines (assassin only)'),
-    410: ('class_skills_asn', '+{{value}} to martial arts (assassin only)'),
+    404: ('skill_bar_combat', '+{{value}} to combat skills (barbarian only)'),
+    406: ('skill_bar_warcries', '+{{value}} to warcries (barbarian only)'),
+    408: ('skill_asn_trap', '+{{value}} to traps (assassin only)'),
+    409: ('skill_asn_shadow', '+{{value}} to shadow disciplines (assassin only)'),
+    410: ('skill_asn_ma', '+{{value}} to martial arts (assassin only)'),
     413: ('flat_dr', 'damage reduced by {{value}}'),
     414: ('magic_damage_reduction', 'magic damage reduced by {{value}}'),
+    416: ('min_dmg', '+{{value}} to minimum damage'),
     418: ('life', '+{{value}} to life'),
     421: ('energy', '+{{value}} to energy'),
     423: ('ar', '+{{value}} to attack rating'),
@@ -115,38 +116,39 @@ AFFIX_PROPERTIES = {
     437: ('str', '+{{value}} to strength'),
     441: ('@res', '+{{value}} to all resistances'),
     442: ('class_skills_pal', '+{{value}} to paladin skill levels'),
-    443: ('class_skills_pal', '+{{value}} to combat skills (paladin only)'),
-    444: ('class_skills_pal', '+{{value}} to offensive auras (paladin only)'),
-    445: ('class_skills_pal', '+{{value}} to defensive auras (paladin only)'),
+    443: ('skill_pal_combat', '+{{value}} to combat skills (paladin only)'),
+    444: ('skill_pal_off', '+{{value}} to offensive auras (paladin only)'),
+    445: ('skill_pal_def', '+{{value}} to defensive auras (paladin only)'),
+    448: ('max_dmg', '+{{value}} to maximum damage'),
     453: ('class_skills_ama', '+{{value}} to amazon skill levels'),
-    454: ('class_skills_ama', '+{{value}} to bow and crossbow skills (amazon only)'),
-    455: ('class_skills_ama', '+{{value}} to passive and magic skills (amazon only)'),
-    456: ('class_skills_ama', '+{{value}} to javelin and spear skills (amazon only)'),
+    454: ('skill_ama_bow', '+{{value}} to bow and crossbow skills (amazon only)'),
+    455: ('skill_ama_pass', '+{{value}} to passive and magic skills (amazon only)'),
+    456: ('skill_ama_jav', '+{{value}} to javelin and spear skills (amazon only)'),
     457: ('ias', '+{{value}}% increased attack speed'),
     460: ('gf', '{{value}}% extra gold from monsters'),
     461: ('mf', '{{value}}% better chance of getting magic items'),
     462: ('lifedrainmindam', '{{value}}% life stolen per hit'),
     463: ('manadrainmindam', '{{value}}% mana stolen per hit'),
     480: ('frw', '+{{value}}% faster run/walk'),
-    485: ('class_skills_dru', '+{{value}} to summoning skills (druid only)'),
-    486: ('class_skills_dru', '+{{value}} to shape shifting skills (druid only)'),
-    487: ('class_skills_dru', '+{{value}} to elemental skills (druid only)'),
+    485: ('skill_dru_sum', '+{{value}} to summoning skills (druid only)'),
+    486: ('skill_dru_shape', '+{{value}} to shape shifting skills (druid only)'),
+    487: ('skill_dru_elem', '+{{value}} to elemental skills (druid only)'),
     488: ('class_skills_dru', '+{{value}} to druid skill levels'),
     498: ('class_skills_nec', '+{{value}} to necromancer skill levels'),
-    499: ('class_skills_nec', '+{{value}} to curses (necromancer only)'),
-    500: ('class_skills_nec', '+{{value}} to poison and bone skills (necromancer only)'),
-    501: ('class_skills_nec', '+{{value}} to summoning skills (necromancer only)'),
+    499: ('skill_nec_curse', '+{{value}} to curses (necromancer only)'),
+    500: ('skill_nec_pb', '+{{value}} to poison and bone skills (necromancer only)'),
+    501: ('skill_nec_sum', '+{{value}} to summoning skills (necromancer only)'),
     510: ('ed', '+{{value}}% enhanced damage'),
     511: ('mana_kill', '+{{value}} to mana after each kill'),
     514: ('class_skills_sor', '+{{value}} to sorceress skill levels'),
-    515: ('class_skills_sor', '+{{value}} to fire skills (sorceress only)'),
-    516: ('class_skills_sor', '+{{value}} to lightning skills (sorceress only)'),
-    517: ('class_skills_sor', '+{{value}} to cold skills (sorceress only)'),
+    515: ('skill_sor_fire', '+{{value}} to fire skills (sorceress only)'),
+    516: ('skill_sor_ltng', '+{{value}} to lightning skills (sorceress only)'),
+    517: ('skill_sor_cold', '+{{value}} to cold skills (sorceress only)'),
     519: ('class_skills_asn', '+{{value}} to assassin skill levels'),
     520: ('fcr', '+{{value}}% faster cast rate'),
-    1546: ('class_skills_warlock', '+{{value}} to demon skills (warlock only)'),
-    1547: ('class_skills_warlock', '+{{value}} to eldritch skills (warlock only)'),
-    1548: ('class_skills_warlock', '+{{value}} to chaos skills (warlock only)'),
+    1546: ('skill_warlock_demon', '+{{value}} to demon skills (warlock only)'),
+    1547: ('skill_warlock_eldritch', '+{{value}} to eldritch skills (warlock only)'),
+    1548: ('skill_warlock_chaos', '+{{value}} to chaos skills (warlock only)'),
     1862: ('class_skills_warlock', '+{{value}} to warlock skills'),
 }
 PROP_NAME_TO_KEY = {tmpl: key for key, tmpl in AFFIX_PROPERTIES.values()}
@@ -154,6 +156,7 @@ KEY_TO_PROP_ID = {
     'fcr': 520, 'ias': 457, 'frw': 480, 'fhr': 430, 'ed': 510, '@res': 441,
     'mf': 461, 'gf': 460, 'life': 418, 'str': 437, 'dex': 429, 'mana': 400,
     'sockets': 402, 'edef': 425, 'bonus_def': 399, 'ar': 423,
+    'max_dmg': 448, 'min_dmg': 416,
     'fire_res': 427, 'cold_res': 426, 'light_res': 428, 'poison_res': 401,
     'lifedrainmindam': 462, 'manadrainmindam': 463, 'flat_dr': 413,
     'magic_damage_reduction': 414, 'mana_kill': 511, 'energy': 421,
@@ -184,7 +187,7 @@ SKILL_TREE_PROP_RULES = (
     (501, '강령 소환', ('소환기술강령', 'summoningskillsnecromancer')),
     (498, '강령술사 스킬', ('강령술사', '네크로맨서', 'necromancer')),
     (404, '야만 전투', ('전투기술야만', 'combatskillsbarbarian')),
-    (406, '함성', ('함성', 'warcries')),
+    (406, '함성', ('함성기술', '함성야만', '함성바바', 'warcries')),
     (403, '야만용사 스킬', ('야만용사', '바바리안', 'barbarian')),
     (485, '드루 소환', ('소환기술드루', 'summoningskillsdruid')),
     (486, '변신 기술', ('변신기술', 'shapeshifting')),
@@ -241,8 +244,11 @@ def rare_auto_filters(item):
         if val is None or val <= 0 or '캐릭터 레벨에 비례' in label or 'Based on Character Level' in label:
             continue
         c = compact(label)
-        if skill_pick is None and (('기술' in c or 'skill' in label.casefold() or '오라' in c or '함성' in c or '저주' in c or '무술' in c)
-                                    and not c.startswith('모든기술')):
+        excl = ('전투의함성', 'battlecry', '전투지시', 'battleorders', '전투명령', 'battlecommand')
+        if skill_pick is None and not any(ex in c for ex in excl) and (
+            ('기술' in c or 'skill' in label.casefold() or '오라' in c or '함성' in c or '저주' in c or '무술' in c)
+            and not c.startswith('모든기술')
+        ):
             blob = c
             for pid, short_lbl, needles in SKILL_TREE_PROP_RULES:
                 if any(n in blob for n in needles):
@@ -277,7 +283,10 @@ def product_browser_url(q):
         params['prop_Rarity'] = q.item.kind
     filter_labels = []
     if not q.ignore_options:
+        user_pids = {KEY_TO_PROP_ID[key] for key, lo, hi in q.filters if key in KEY_TO_PROP_ID and (lo is not None or hi is not None)}
         for pid, val, lbl in rare_auto_filters(q.item):
+            if pid in user_pids:
+                continue
             params[f'prop_{pid}Min'] = val
             filter_labels.append(f'{lbl} {val}+')
         for key, lo, hi in q.filters:
@@ -345,7 +354,10 @@ def listing_query(q, item_id, kind, *, rare_mode=False):
         if q.item.kind in ('rare', 'magic'):
             params['prop_Rarity'] = q.item.kind
         if not q.ignore_options:
+            user_pids = {KEY_TO_PROP_ID[key] for key, lo, hi in q.filters if key in KEY_TO_PROP_ID and (lo is not None or hi is not None)}
             for pid, val, _ in rare_auto_filters(q.item):
+                if pid in user_pids:
+                    continue
                 params[f'prop_{pid}Min'] = int(val)
             for key, lo, hi in q.filters:
                 pid = KEY_TO_PROP_ID.get(key)
@@ -535,6 +547,7 @@ def listings(payload, q, item_id, kind, observed, *, rare_label='', base_en=''):
         options = {key:v for k,v in props.items() if type(v) in (int,float) and number(v) is not None
                    and (key:=option_key(k)) not in ('sockets','ethereal','superior')}
         # Map known Traderie affix property_ids and template names to canonical pricing keys.
+        confirmed_by_pid = set()
         for p in (raw_props or ()):
             if not isinstance(p, dict) or p.get('type') != 'number':
                 continue
@@ -545,15 +558,18 @@ def listings(payload, q, item_id, kind, observed, *, rare_label='', base_en=''):
             mapped = AFFIX_PROPERTIES[pid][0] if pid in AFFIX_PROPERTIES else PROP_NAME_TO_KEY.get(str(p.get('name') or '').casefold())
             if not mapped or mapped in ('sockets', 'ethereal', 'superior'):
                 continue
-            if mapped.startswith('class_skills'):
+            if mapped.startswith(('class_skills', 'skill_')):
                 options[mapped] = max(options.get(mapped, 0), val)
             else:
                 options[mapped] = val
+            confirmed_by_pid.add(mapped)
         for key,label in roll_labels.items():
-            value=props.get(label)
+            value = props.get(label)
+            if value is None and not label.startswith('+'):
+                value = props.get('+' + label)
             if type(value) in (int,float) and number(value) is not None:
                 options[key]=value
-            elif key in specs:
+            elif key in specs and key not in confirmed_by_pid:
                 # Don't confuse a similarly named base/header stat with the roll.
                 options.pop(key,None)
         base, rarity, traits = equipment_properties(props, q.item.kind)

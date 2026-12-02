@@ -351,7 +351,7 @@ class OcrV3RegressionTests(unittest.TestCase):
             rows, out = eng.run(Query(rare_circlet, sites=['chaoscube'], season='ladder', mode='sc'))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0].title, '레어 티아라')
-            self.assertEqual((rows[0].options['class_skills_warlock'], rows[0].options['fcr']), (2.0, 20.0))
+            self.assertEqual((rows[0].options['skill_warlock_eldritch'], rows[0].options['fcr']), (2.0, 20.0))
 
     def test_gpt_audit_bug_regressions(self):
         from tempfile import TemporaryDirectory
@@ -394,9 +394,15 @@ class OcrV3RegressionTests(unittest.TestCase):
                               side='sell', season='ladder', mode='sc', price=1000, price_raw='1,000', currency='CP',
                               options={'class_skills_pal': 2.0, 'fcr': 20.0, 'ethereal': 0})
         sc_pal = score_listing(pal_listing, sor_circ, krolls)
-        # Must NOT match sorceress skill and must penalize ethereal mismatch (ethereal=0 vs True)
-        self.assertEqual(sc_pal.matched_count, 1)
-        self.assertLess(sc_pal.similarity, 90)
+        # Must reject incompatible class skill completely (Paladin vs Sorceress)
+        self.assertIsNone(sc_pal.similarity)
+        self.assertIn('다른 직업/트리 스킬', sc_pal.tier_note)
+        non_eth_sor = Listing('10b', '레어 다이어뎀', 'https://www.chaoscube.co.kr/exchange/detail/10b',
+                              side='sell', season='ladder', mode='sc', price=1000, price_raw='1,000', currency='CP',
+                              options={'class_skills_sor': 2.0, 'fcr': 20.0, 'ethereal': 0})
+        sc_eth = score_listing(non_eth_sor, sor_circ, krolls)
+        self.assertLessEqual(sc_eth.similarity, 45)
+        self.assertIn('무형 여부 다름', sc_eth.tier_note)
 
         buy_row = Listing('11', '레어 다이어뎀', 'https://www.chaoscube.co.kr/exchange/detail/11',
                           side='buy', season='ladder', mode='sc', price=100, price_raw='100', currency='CP',
@@ -519,7 +525,7 @@ class OcrV3RegressionTests(unittest.TestCase):
             self.assertEqual(res['traderie'].status, 'ok')
             self.assertEqual([r.id for r in rows], ['tr_rare_1'])
             self.assertEqual(rows[0].title, '레어 써클릿')
-            self.assertEqual(rows[0].options.get('class_skills_warlock'), 2)
+            self.assertEqual(rows[0].options.get('skill_warlock_eldritch'), 2)
             self.assertEqual(rows[0].options.get('fcr'), 20)
             self.assertEqual(rows[0].options.get('@res'), 17)
             self.assertEqual(rows[0].options.get('str'), 15)
@@ -529,6 +535,233 @@ class OcrV3RegressionTests(unittest.TestCase):
             self.assertGreaterEqual(sc.similarity, 70)
             _, est = summarize_prices(rows, ghoul, krolls, {('traderie', 'tr_rare_1'): sc})
             self.assertIn('트레더리 호가 10× Jah Rune', est)
+
+    def test_appraisal_breakpoints_tier_cap_safeguards_and_tab(self):
+        from tempfile import TemporaryDirectory
+        from PySide6.QtWidgets import QApplication
+        from appraisal import appraise_item
+        from main import Window
+        from model import Item, Listing
+        from pricing import item_key_rolls, score_listing, summarize_prices
+        from store import Store
+
+        # 1) High-value 2/20/20frw/20str/18allres Warlock Rare Circlet -> jackpot
+        ghoul = Item(
+            ko='구울 관모', kind='rare', base='써클릿 / Circlet',
+            options=[
+                ['기괴 기술+2', '2', ''],
+                ['달리기/걷기 속도', '20', '%'],
+                ['시전 속도', '20', '%'],
+                ['힘', '20', ''],
+                ['마나', '72', ''],
+                ['모든 저항', '18', ''],
+            ],
+            raw='구울 관모\n써클릿\n기괴 기술 +2 (악마술사 전용)\n달리기/걷기 속도 +20%\n시전 속도 +20%\n힘 +20\n마나 +72\n모든 저항 +18',
+        )
+        ap_good = appraise_item(ghoul)
+        self.assertEqual(ap_good.code, 'jackpot')
+        self.assertTrue(any(s.key == '@res' and s.pct == 90 for s in ap_good.stats))
+
+        # 2) Missing 20 FCR on Circlet -> tier mismatch cap prevents 2/20 listing from scoring 70%+
+        no_fcr_circ = Item(
+            ko='낡은 관모', kind='rare', base='써클릿 / Circlet',
+            options=[['기괴 기술+2', '2', ''], ['힘', '20', ''], ['모든 저항', '18', '']],
+            raw='낡은 관모\n써클릿\n기괴 기술 +2 (악마술사 전용)\n힘 +20\n모든 저항 +18',
+        )
+        ap_low = appraise_item(no_fcr_circ)
+        self.assertEqual(ap_low.code, 'self_use')
+        self.assertIn('20패캐', ap_low.short_warning)
+        listing_2_20 = Listing(
+            '501', '레어 다이어뎀', 'https://www.chaoscube.co.kr/exchange/detail/501',
+            side='sell', season='ladder', mode='sc', price=200000, price_raw='200,000', currency='CP',
+            options={'skill_warlock_eldritch': 2.0, 'fcr': 20.0, 'str': 20.0, '@res': 18.0},
+        )
+        krolls = item_key_rolls(no_fcr_circ)
+        sc = score_listing(listing_2_20, no_fcr_circ, krolls)
+        self.assertIsNotNone(sc.similarity)
+        self.assertLessEqual(sc.similarity, 50)
+        self.assertIn('20패캐', sc.tier_note)
+        _, est = summarize_prices([listing_2_20], no_fcr_circ, krolls, {('chaoscube', '501'): sc})
+        self.assertIn('⚠', est)
+
+        # 3) Never-Charsi safeguard: 2 sockets or eth+self-repair must NEVER be charsi_hint
+        two_os_low = Item(
+            ko='이상한 관모', kind='rare', base='써클릿 / Circlet', sockets=2,
+            options=[['홈 있음', '2', ''], ['생명력', '15', '']],
+            raw='이상한 관모\n써클릿\n홈 있음 (2)\n생명력 +15',
+        )
+        ap_safe = appraise_item(two_os_low)
+        self.assertNotEqual(ap_safe.code, 'charsi_hint')
+        self.assertTrue(ap_safe.safeguards)
+
+        # 4) Named breakpoint: Spirit 32 FCR vs 35 FCR listing capped <= 52
+        sp32 = Item(ko='영혼', en='Spirit', kind='runeword', base='모너크 / Monarch',
+                    options=[['시전 속도', '32', '%'], ['마나', '105', '']])
+        sp35_row = Listing('601', '영혼', 'https://www.chaoscube.co.kr/exchange/detail/601',
+                           side='sell', season='ladder', mode='sc', price=5000, price_raw='5,000', currency='CP',
+                           options={'fcr': 35.0, 'mana': 105.0})
+        sc_sp = score_listing(sp35_row, sp32, item_key_rolls(sp32))
+        self.assertLessEqual(sc_sp.similarity, 52)
+        self.assertIn('35패캐', sc_sp.tier_note)
+
+        # 5) GUI 5th tab ('아이템 판별') renders badge, reasons, and stat-vs-max table
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp:
+            w = Window(Store(tmp))
+            try:
+                self.assertEqual(w.tabs.count(), 5)
+                self.assertEqual(w.tabs.tabText(2), '아이템 판별')
+                w.set_item(ghoul)
+                w.tabs.setCurrentWidget(w.appraisal_page)
+                app.processEvents()
+                self.assertIn('득템', w.appr_badge.text())
+                self.assertGreaterEqual(w.appr_table.rowCount(), 5)
+                self.assertIn('[티어 다름:', w.listing_title(listing_2_20, sc))
+            finally:
+                w.close()
+
+    def test_gpt_v14_22_audit_regressions(self):
+        from tempfile import TemporaryDirectory
+        from PySide6.QtWidgets import QApplication
+        from appraisal import appraise_item, detect_slot, listing_tier_gap
+        from main import Window
+        from model import Item, Listing, Query
+        from pricing import item_key_rolls, score_listing
+        from store import Store
+        import traderie as tr
+
+        # #2: "Shimmering Small Charm of Vita" must detect small_charm (NEVER ring!) -> jackpot
+        sc_5_20 = Item(ko='', en='Shimmering Small Charm of Vita', kind='charm', base='Small Charm',
+                       options=[['All Resistances', '5', ''], ['Life', '20', '']])
+        self.assertEqual(detect_slot(sc_5_20)[0], 'small_charm')
+        self.assertEqual(appraise_item(sc_5_20).code, 'jackpot')
+
+        # #3: English skill modifiers must be recognized (Sorceress 2/20 circlet -> tradeable/jackpot)
+        en_circ = Item(ko='', en='Havoc Circlet', kind='rare', base='Circlet',
+                       options=[['+2 to Sorceress Skill Levels', '2', ''], ['+20% Faster Cast Rate', '20', '%']])
+        self.assertIn(appraise_item(en_circ).code, ('tradeable', 'jackpot'))
+
+        # #4: Tri-res boots (10 FHR + 40/40/40 res + 9 dex + 25 MF) without FRW must NOT be charsi_hint
+        tri_boots = Item(ko='영혼의 발걸음', kind='rare', base='배틀 부츠 / Battle Boots',
+                         options=[['타격 회복 속도', '10', '%'], ['화염 저항', '40', '%'], ['냉기 저항', '40', '%'],
+                                  ['번개 저항', '40', '%'], ['민첩', '9', ''], ['매직 아이템 발견', '25', '%']])
+        self.assertEqual(appraise_item(tri_boots).code, 'tradeable')
+
+        # #5: Crafted blood gloves (20 IAS + 10 CB + 3 LL + 20 life + 15 str + 15 dex) -> jackpot
+        blood_gloves = Item(ko='피의 손아귀', kind='other', base='뱀파이어본 글러브 / Vampirebone Gloves',
+                            options=[['공격 속도', '20', '%'], ['강타 확률', '10', '%'], ['생명력 흡수', '3', '%'],
+                                     ['생명력', '20', ''], ['힘', '15', ''], ['민첩', '15', '']])
+        self.assertEqual(appraise_item(blood_gloves).code, 'jackpot')
+
+        # #6: 3/20/3frw SC and 10/76/7frw GC -> jackpot
+        sc_3_20_3 = Item(ko='섬세한 작은 부적', kind='charm', base='작은 부적 / Small Charm',
+                         options=[['최대 피해', '3', ''], ['명중률', '20', ''], ['달리기/걷기 속도', '3', '%']])
+        gc_10_76_7 = Item(ko='예리한 거대 부적', kind='charm', base='거대 부적 / Grand Charm',
+                          options=[['최대 피해', '10', ''], ['명중률', '76', ''], ['달리기/걷기 속도', '7', '%']])
+        self.assertEqual(appraise_item(sc_3_20_3).code, 'jackpot')
+        self.assertEqual(appraise_item(gc_10_76_7).code, 'jackpot')
+
+        # #7: 15 IAS / 15 max dmg and 15 IAS / 30 light res jewels -> jackpot
+        j_15_15 = Item(ko='열정의 주얼', kind='jewel', options=[['공격 속도', '15', '%'], ['최대 피해', '15', '']])
+        j_15_30lr = Item(ko='열정의 주얼', kind='jewel', options=[['공격 속도', '15', '%'], ['번개 저항', '30', '%']])
+        self.assertEqual(appraise_item(j_15_15).code, 'jackpot')
+        self.assertEqual(appraise_item(j_15_30lr).code, 'jackpot')
+
+        # #8: Crafted 20 FCR amulet shows max 20% (not 10%); magic +3 shows max +3
+        craft_amu = Item(ko='마력의 목걸이', kind='other', base='목걸이 / Amulet',
+                         options=[['원소술사 기술 레벨 +2', '2', ''], ['시전 속도', '20', '%']])
+        ap_ca = appraise_item(craft_amu)
+        fcr_stat = next(s for s in ap_ca.stats if s.key == 'fcr')
+        self.assertIn('20%', fcr_stat.range_text)
+
+        # #9: Low-roll Enigma / Griffon's Eye stay tradeable (never self_use)
+        enigma_750 = Item(ko='수수께끼', en='Enigma', kind='runeword', base='메이지 플레이트 / Mage Plate',
+                          options=[['추가 방어력', '750', '']])
+        self.assertEqual(appraise_item(enigma_750).code, 'tradeable')
+
+        # #10: Omitted listing sockets must NOT trigger 0-1 socket tier gap against a 2-socket circlet
+        my_2os = Item(ko='왕관', kind='rare', base='써클릿 / Circlet', sockets=2,
+                      options=[['기괴 기술+2', '2', ''], ['시전 속도', '20', '%'], ['소켓', '2', '']])
+        omitted_sock_row = Listing('701', '레어 써클릿', 'https://example.com/1',
+                                   options={'skill_warlock_eldritch': 2.0, 'fcr': 20.0})
+        self.assertIsNone(listing_tier_gap(omitted_sock_row, my_2os))
+
+        # #11 + #12: Cold +45 life GC vs Lightning +45 life GC must NOT score 100% (incompatible skill trees!)
+        ltng_gc = Item(ko='번개 거대 부적', kind='charm', base='거대 부적 / Grand Charm',
+                       options=[['번개 기술 +1 (원소술사 전용)', '1', ''], ['생명력', '45', '']])
+        cold_gc_row = Listing('702', '냉기 스킬참', 'https://example.com/2',
+                              options={'skill_sor_cold': 1.0, 'life': 45.0})
+        sc_gc = score_listing(cold_gc_row, ltng_gc, item_key_rolls(ltng_gc))
+        self.assertIsNone(sc_gc.similarity)
+        self.assertIn('다른 직업/트리 스킬', sc_gc.tier_note)
+
+        # #14: CTA 6 BO vs 5 BO listing hits tier cap <= 52
+        cta6 = Item(ko='소집', en='Call to Arms', kind='runeword', base='크리스탈 소드 / Crystal Sword',
+                    options=[['전투 지시', '6', '']])
+        cta5_row = Listing('703', '소집', 'https://example.com/3', options={'oskill:Battle Orders': 5.0})
+        sc_cta = score_listing(cta5_row, cta6, item_key_rolls(cta6))
+        self.assertLessEqual(sc_cta.similarity, 52)
+        self.assertIn('6오더', sc_cta.tier_note)
+
+        # #15: Named Traderie listing with property_id 510 (ED 190) must NOT be deleted by roll_labels
+        titans = Item(ko='타이탄의 복수', en="Titan's Revenge", kind='unique')
+        q_tit = Query(titans, sites=['traderie'], side='sell', season='ladder', mode='sc', platform='pc')
+        payload_tit = {'listings': [{
+            'id': 'tit1', 'item_id': '1234', 'selling': True, 'active': True, 'completed': False,
+            'created_at': '2026-12-01T00:00:00+00:00', 'updated_at': '2026-12-01T00:00:00+00:00',
+            'properties': [
+                {'property_id': 800, 'name': 'Ladder', 'type': 'bool', 'bool': True},
+                {'property_id': 799, 'name': 'Mode', 'type': 'string', 'string': 'softcore'},
+                {'property_id': 798, 'name': 'Platform', 'type': 'string', 'string': 'PC'},
+                {'property_id': 510, 'name': '+{{value}}% Enhanced Damage', 'type': 'number', 'number': 190},
+            ],
+        }]}
+        parsed_tit, _, _ = tr.listings(payload_tit, q_tit, '1234', 'sell', '2026-12-01T00:00:00+00:00')
+        self.assertEqual(parsed_tit[0].options.get('ed'), 190)
+
+        # #16: Max-only user filter ('fcr', None, 10) must suppress auto prop_520Min=20
+        q_max = Query(en_circ, sites=['traderie'], filters=[('fcr', None, 10)])
+        lq = tr.listing_query(q_max, '3694218278', 'sell', rare_mode=True)
+        self.assertNotIn('prop_520Min', lq)
+        self.assertEqual(lq.get('prop_520Max'), 10)
+
+        # #17: Individual skill '전투의 함성' (Battle Cry) must NOT become Warcries tree filter 406
+        slayer = Item(ko='야만 투구', kind='rare', base='슬레이어 가드 / Slayer Guard',
+                      options=[['전투의 함성 +3 (야만용사 전용)', '3', '']])
+        self.assertFalse(any(pid == 406 for pid, _, _ in tr.rare_auto_filters(slayer)))
+
+        # #18: +9 max dmg jewel vs +9 min dmg listing must NOT collide on 'dmg'
+        j_max = Item(ko='주얼', kind='jewel', options=[['최대 피해', '9', '']])
+        j_min_row = Listing('704', '주얼', 'https://example.com/4', options={'min_dmg': 9.0})
+        self.assertIsNone(score_listing(j_min_row, j_max, item_key_rolls(j_max)).similarity)
+
+        # #19: User-edited item.options overrides stale option_checks
+        grief_edited = Item(
+            ko='슬픔', en='Grief', kind='runeword', base='페이즈 블레이드 / Phase Blade',
+            options=[['공격 속도', '40', '%'], ['피해', '380', '']],
+            option_checks={'ias': {'status': 'variable', 'value': 32, 'unit': '%'}},
+        )
+        ap_ge = appraise_item(grief_edited)
+        ias_s = next(s for s in ap_ge.stats if s.key == 'ias')
+        self.assertEqual(ias_s.value_text, '40%')
+
+        # #20 + #21: Sockets/ethereal edits bump item_gen; clear_image() does NOT show previous last_query appraisal
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp:
+            w = Window(Store(tmp))
+            try:
+                w.set_item(en_circ)
+                g0 = w.item_gen
+                w.sockets.setValue(2)
+                self.assertGreater(w.item_gen, g0)
+                g1 = w.item_gen
+                w.eth.setChecked(True)
+                self.assertGreater(w.item_gen, g1)
+                w.last_query = Query(en_circ)
+                w.clear_image()
+                self.assertEqual(w.appr_slot.text(), '아이템 없음')
+            finally:
+                w.close()
 
 
 if __name__ == '__main__':
