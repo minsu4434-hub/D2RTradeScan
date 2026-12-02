@@ -1,0 +1,535 @@
+"""Regression tests for V3 offline OCR pipeline improvements."""
+import unittest
+import numpy as np
+from PIL import Image
+
+from model import Dictionary, normalize_d2r_stat, option_key, parse_option
+from ocr_rows import filter_rune, rune_sequence, stat_reading
+from paddle_pipeline import detect_fullscreen_tooltip_box
+from ppocr_adapter import PaddleOCRv5
+from recognition import Box, Line, Word
+from variable_only import structure
+
+
+class OcrV3RegressionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.d = Dictionary()
+
+    def test_d2r_font_normalization_before_nfkc(self):
+        self.assertEqual(normalize_d2r_stat('생명력+1②'), '생명력+10')
+        self.assertEqual(normalize_d2r_stat('타격 회복 속도 +1②%'), '타격 회복 속도 +10%')
+        self.assertEqual(normalize_d2r_stat('구레벨:4②'), '구레벨:40')
+        self.assertEqual(normalize_d2r_stat('모든저항+1|'), '모든저항+11')
+        self.assertEqual(normalize_d2r_stat('저항+||'), '저항+11')
+        self.assertEqual(normalize_d2r_stat('힘≠74(캐릭터레벨에 비례)'), '힘+74(캐릭터레벨에 비례)')
+        self.assertEqual(normalize_d2r_stat('독저항†22%'), '독저항+22%')
+        # Standalone skin socket badges must remain untouched.
+        self.assertEqual(normalize_d2r_stat('모너크【⑤】'), '모너크【⑤】')
+        self.assertEqual(normalize_d2r_stat('홈②'), '홈②')
+        self.assertEqual(parse_option('생명력+1②'), ['생명력', '10', ''])
+        self.assertEqual(parse_option('괴물에게서 얻는금화37%증가'), ['골드 발견', '37', '%'])
+        self.assertEqual(option_key('피해 13% 감소'), 'dr')
+
+    def test_merge_row_quads_merges_horizontal_not_vertical(self):
+        # Two boxes on row 1 (y=10..30) and one box on row 2 (y=36..56) overlapping x
+        q1 = np.array([[10, 10], [80, 10], [80, 30], [10, 30]], dtype=np.float32)
+        q2 = np.array([[90, 12], [130, 12], [130, 29], [90, 29]], dtype=np.float32)
+        q3 = np.array([[20, 36], [120, 36], [120, 56], [20, 56]], dtype=np.float32)
+        merged = PaddleOCRv5.merge_row_quads([q1, q2, q3], 300, 100)
+        self.assertEqual(len(merged), 2)
+        # First row spans both q1 and q2 horizontally
+        self.assertLessEqual(merged[0][:, 0].min(), 10)
+        self.assertGreaterEqual(merged[0][:, 0].max(), 130)
+
+    def test_socket_stat_reading_and_rune_recovery(self):
+        self.assertEqual(stat_reading('홈 있음 [2]'), ('sockets', '2', ''))
+        self.assertEqual(filter_rune('움룬[27]', self.d)[1], '오움 룬')
+        self.assertEqual(rune_sequence("'자아드베르'", self.d.game)[1], '수수께끼')
+
+    def test_magic_skin_title_and_rare_subtitle_preservation(self):
+        a = self.d.parse_skin('차폐의 보석공의$모너크[148e222④]④\n방어력: 148\n막기 속도 +30%\n홈 있음 (4)')
+        self.assertEqual((a.ko, a.kind, a.sockets), ('차폐의 보석공의 모너크', 'magic', 4))
+        b = self.d.parse_skin('화산의롱스태프③\n양손피해:2-8\n요구레벨:45\n화염 기술 +3 (원소술사전용)')
+        self.assertEqual(b.ko, '화산의롱스태프')
+        c = self.d.parse_skin('질풍의껍질\n목걸이\n요구레벨:61\n시전 속도 +20%\n활력 +20\n번개 저항 +49%')
+        self.assertEqual((c.ko, c.kind), ('질풍의껍질', 'rare'))
+
+    def test_enigma_bonus_def_not_ambiguous_with_total_def(self):
+        raw = "수수께끼\n메이지 플레이트\n'자아드베르'\n방어력: 1075\n달리기/걷기 속도 +45%\n방어력 +775\n피해 8% 감소\n홈 있음 (3)"
+        item = self.d.parse_skin(raw)
+        item.confidence = '높음'
+        ev = {'evidence': [{'selected': s, 'reads': [(s, (10, 10 * i, 240, 10 * i + 9), v, 'unique' if i == 0 else '') for v in range(3)]}
+                           for i, s in enumerate(raw.splitlines())]}
+        out = structure(item, self.d, ev)
+        self.assertEqual(out.roll_state['mode'], 'template')
+        self.assertIn(['추가 방어력', '775', ''], out.options)
+        self.assertIn(['피해 감소', '8', '%'], out.options)
+
+    def test_fullscreen_auto_roi_detects_compact_tooltip_only(self):
+        full = Image.new('RGB', (1920, 1080), (0, 0, 0))
+        lines = [
+            Line('수수께끼', (Word(Box(1100, 200, 160, 26)),)),
+            Line('메이지 플레이트', (Word(Box(1080, 232, 200, 26)),)),
+            Line('방어력: 1075', (Word(Box(1090, 264, 180, 26)),)),
+            Line('모든 기술 +2', (Word(Box(1090, 296, 180, 26)),)),
+            Line('홈 있음 (3)', (Word(Box(1100, 328, 160, 26)),)),
+        ]
+        roi = detect_fullscreen_tooltip_box(full, lines, full.size)
+        self.assertIsNotNone(roi)
+        self.assertTrue(roi[0] < 1080 and roi[2] > 1280 and roi[1] < 200 and roi[3] > 354)
+        # Already-cropped tooltip must not trigger auto-crop
+        tight = Image.new('RGB', (450, 400), (0, 0, 0))
+        self.assertIsNone(detect_fullscreen_tooltip_box(tight, lines, tight.size))
+
+    def test_chaoscube_api_fil_and_item_parsing_and_base_priority(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from model import Item, Query
+        from sites import Engine, parse_cube_api_items, resolve_cube_fil
+        from store import Store
+
+        catalog = [
+            {'id': 569, 'ko': '슬픔', 'en': 'Grief', 'rarity': 'RUNE_WORD', 'aliases': ['고뇌']},
+            {'id': 101, 'ko': '할리퀸 관모', 'en': 'Harlequin Crest', 'rarity': 'UNIQUE', 'aliases': ['샤코']},
+        ]
+        grief = Item(ko='슬픔', en='Grief', kind='runeword', base='버서커 액스 / Berserker Axe', sockets=5)
+        self.assertEqual(resolve_cube_fil(catalog, grief), 569)
+
+        api_payload = {
+            'rval': {
+                'data': [
+                    {
+                        'id': 1460373, 'd2REXGameType': 'REIGN_OF_THE_WARLOCK', 'd2REXPlatformType': 'PC',
+                        'd2REXLadderType': 'LADDER', 'd2REXGameModeType': 'SOFTCORE', 'onSaleMarketType': 'SELLOFF',
+                        'onSalesBasicStatus': 'IN_PROGRESS_SALE', 'amount': 12000, 'quantity': 1,
+                        'createDate': '2026-12-01T18:07:18', 'lastModifiedDate': '2026-12-02T08:31:05',
+                        'onSalesItemBasicNameKo': '슬픔', 'onSalesItemBasicNameEn': 'Grief',
+                        'onSalesItemBasicNameBaseKo': '페이즈 블레이드', 'onSalesItemBasicNameBaseEn': 'Phase Blade',
+                        'itemAliasKo': '고뇌', 'onSalesItemBasicItemRarityType': 'RUNE_WORD',
+                        'onSalesItemBasicSocketCount': 5, 'onSalesItemBasicIsEthereal': False,
+                        'onSalesItemOptions': json.dumps([
+                            {'on_sales_item_option_is_fixed_value': 'false', 'on_sales_item_option_filter_name_ko': '공격 속도 (공속) 증가 (%)',
+                             'on_sales_item_option_modifier_name_ko': '공격 속도 +$0%',
+                             'on_sales_item_option_values': [{'item_option_value_number_value': '35', 'item_option_value_range_value': '공격 속도 +35% ( 30 ~ 40 )'}]},
+                            {'on_sales_item_option_is_fixed_value': 'false', 'on_sales_item_option_filter_name_ko': '피해 +',
+                             'on_sales_item_option_modifier_name_ko': '피해 +$0',
+                             'on_sales_item_option_values': [{'item_option_value_number_value': '380', 'item_option_value_range_value': '피해 +380 ( 340 ~ 400 )'}]},
+                        ]),
+                    }
+                ]
+            }
+        }
+        rows, n = parse_cube_api_items(api_payload, '2026-12-02T00:00:00+00:00')
+        self.assertEqual(n, 1)
+        self.assertEqual((rows[0].price, rows[0].currency, rows[0].base), (12000, 'CP', '페이즈 블레이드'))
+        self.assertEqual((rows[0].options['ias'], rows[0].options['dmg']), (35, 380))
+        self.assertIn('공격 속도 +35%', rows[0].title)
+
+        # Default (strict_runeword_base=False) keeps Phase Blade Grief when searching Berserker Axe Grief
+        with TemporaryDirectory() as tmp:
+            def fake_api(path, payload=None):
+                if path == '/fast-item-list':
+                    return 'ok', 200, '', {'rval': {'data': [{'id': 569, 'ko': '슬픔', 'en': 'Grief', 'itemRarityType': 'RUNE_WORD', 'aliasesKo': '고뇌'}]}}
+                return 'ok', 200, '', api_payload
+            eng = Engine(Store(tmp), self.d, fetch_cube_api=fake_api)
+            res_rows, out = eng.run(Query(grief, sites=['chaoscube'], season='ladder', mode='sc'))
+            self.assertEqual(len(res_rows), 1)
+            self.assertEqual(out['chaoscube'].status, 'ok')
+            strict_rows, _ = eng.run(Query(grief, sites=['chaoscube'], season='ladder', mode='sc', strict_runeword_base=True))
+            self.assertEqual(len(strict_rows), 0)
+
+    def test_key_roll_scoring_summary_and_gui_results_card(self):
+        from tempfile import TemporaryDirectory
+        from PySide6.QtWidgets import QApplication
+        from main import Window
+        from model import Item, Listing, Query
+        from pricing import item_key_rolls, roll_grade, score_listing, summarize_prices
+        from store import Store
+
+        grief = Item(
+            ko='슬픔', en='Grief', kind='runeword', base='버서커 액스 / Berserker Axe', sockets=5,
+            options=[
+                ['공격 속도', '34', '%'],
+                ['피해', '375', ''],
+                ['적의 독 저항', '-23', '%'],
+                ['적 처치 시 생명력', '12', ''],
+            ],
+        )
+        key_rolls = item_key_rolls(grief)
+        keys = [kr.key for kr in key_rolls]
+        self.assertEqual(keys[:2], ['dmg', 'ias'])
+        pct, tier = roll_grade(key_rolls)
+        self.assertIsNotNone(pct)
+        self.assertIn(tier, ('상급', '중급', '최상급', '으뜸급', '하급'))
+
+        near_ba = Listing(
+            '1', '슬픔 (버서커 액스) · 공격 속도 +35% · 피해 +378', 'https://www.chaoscube.co.kr/exchange/detail/1',
+            site='chaoscube', side='sell', season='ladder', mode='sc', platform='pc',
+            price=18000, price_raw='18,000', currency='CP', base='버서커 액스',
+            options={'ias': 35, 'dmg': 378, 'passive_pois_pierce': -22, 'heal_kill': 12},
+        )
+        far_pb = Listing(
+            '2', '슬픔 (페이즈 블레이드) · 공격 속도 +40% · 피해 +400', 'https://www.chaoscube.co.kr/exchange/detail/2',
+            site='chaoscube', side='sell', season='ladder', mode='sc', platform='pc',
+            price=60000, price_raw='60,000', currency='CP', base='페이즈 블레이드',
+            options={'ias': 40, 'dmg': 400, 'passive_pois_pierce': -25, 'heal_kill': 15},
+        )
+        tr_close = Listing(
+            '3', 'Grief', 'https://traderie.com/diablo2resurrected/listing/3',
+            site='traderie', side='sell', season='ladder', mode='sc', platform='pc',
+            price_raw='Lo + Ohm', base='Berserker Axe', kind='runeword',
+            options={'ias': 34, 'dmg': 376, 'passive_pois_pierce': -23},
+        )
+        sc_near = score_listing(near_ba, grief, key_rolls)
+        sc_far = score_listing(far_pb, grief, key_rolls)
+        sc_tr = score_listing(tr_close, grief, key_rolls)
+        self.assertGreater(sc_near.similarity, 90)
+        self.assertLess(sc_far.similarity, 60)
+        self.assertGreater(sc_tr.similarity, 90)
+        self.assertIn('피해 376', sc_tr.roll_text)
+        self.assertIn('공속 34%', sc_tr.roll_text)
+
+        scores = {(r.site, r.id): score_listing(r, grief, key_rolls) for r in (near_ba, far_pb, tr_close)}
+        my_line, est_line = summarize_prices([near_ba, far_pb, tr_close], grief, key_rolls, scores)
+        self.assertIn('피해 375 (340~400)', my_line)
+        self.assertIn('공속 34% (30~40)', my_line)
+        self.assertIn('18,000 CP', est_line)
+        self.assertIn('Lo + Ohm', est_line)
+
+        # Verify Results tab displays price card, Traderie roll text, similarity sort, and 70%+ filter
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp:
+            w = Window(Store(tmp))
+            try:
+                w.show()
+                w.set_item(grief)
+                w.last_query = Query(grief, sites=['chaoscube', 'traderie'], season='ladder', mode='sc')
+                w.search_done(([far_pb, near_ba, tr_close], {}))
+                app.processEvents()
+                self.assertTrue(w.price_card.isVisible())
+                self.assertIn('피해 375', w.my_rolls_lbl.text())
+                self.assertIn('18,000 CP', w.price_est_lbl.text())
+                # Similarity sort places close matches (tr_close / near_ba) ahead of far_pb
+                self.assertEqual(w.result_row(2).id, '2')
+                # Traderie row shows parsed roll text in title cell
+                tr_row_idx = next(i for i in range(w.result.rowCount()) if w.result_row(i).id == '3')
+                self.assertIn('피해 376', w.result.item(tr_row_idx, 5).text())
+                self.assertIn('[유사 ', w.result.item(tr_row_idx, 5).text())
+                # Filtering to 70%+ excludes far_pb
+                w.result_sim_only.setChecked(True)
+                app.processEvents()
+                self.assertEqual({w.result_row(i).id for i in range(w.result.rowCount())}, {'1', '3'})
+            finally:
+                w.close()
+
+    def test_chaoscube_completed_history_uses_end_date_and_populates_history_tab(self):
+        from datetime import date, timedelta
+        import json
+        from tempfile import TemporaryDirectory
+        from PySide6.QtWidgets import QApplication
+        from main import Window
+        from model import Item
+        from sites import Engine
+        from store import Store
+
+        d_recent = (date.today() - timedelta(days=2)).isoformat()
+        d_old = (date.today() - timedelta(days=20)).isoformat()
+        completed_payload = {
+            'rval': {
+                'data': [
+                    {
+                        'id': 9001, 'd2REXGameType': 'REIGN_OF_THE_WARLOCK', 'd2REXPlatformType': 'PC',
+                        'd2REXLadderType': 'LADDER', 'd2REXGameModeType': 'SOFTCORE', 'onSaleMarketType': 'SELLOFF',
+                        'onSalesBasicStatus': 'TRADE_COMPLETED', 'amount': 7500, 'quantity': 1,
+                        'createDate': d_old + 'T10:00:00', 'endDate': d_recent + 'T14:30:00',
+                        'onSalesItemBasicNameKo': '슬픔', 'onSalesItemBasicNameEn': 'Grief',
+                        'onSalesItemBasicNameBaseKo': '페이즈 블레이드', 'onSalesItemBasicNameBaseEn': 'Phase Blade',
+                        'onSalesItemBasicItemRarityType': 'RUNE_WORD', 'onSalesItemBasicSocketCount': 5,
+                        'onSalesItemOptions': json.dumps([
+                            {'on_sales_item_option_is_fixed_value': 'false', 'on_sales_item_option_filter_name_ko': '공격 속도 (공속) 증가 (%)',
+                             'on_sales_item_option_modifier_name_ko': '공격 속도 +$0%',
+                             'on_sales_item_option_values': [{'item_option_value_number_value': '35', 'item_option_value_range_value': '공격 속도 +35%'}]},
+                            {'on_sales_item_option_is_fixed_value': 'false', 'on_sales_item_option_filter_name_ko': '피해 +',
+                             'on_sales_item_option_modifier_name_ko': '피해 +$0',
+                             'on_sales_item_option_values': [{'item_option_value_number_value': '376', 'item_option_value_range_value': '피해 +376'}]},
+                        ]),
+                    },
+                    {
+                        'id': 9002, 'd2REXGameType': 'REIGN_OF_THE_WARLOCK', 'd2REXPlatformType': 'PC',
+                        'd2REXLadderType': 'LADDER', 'd2REXGameModeType': 'SOFTCORE', 'onSaleMarketType': 'SELLOFF',
+                        'onSalesBasicStatus': 'TRADE_COMPLETED', 'amount': 5000, 'quantity': 1,
+                        'createDate': d_old + 'T09:00:00', 'endDate': d_old + 'T11:00:00',
+                        'onSalesItemBasicNameKo': '슬픔', 'onSalesItemBasicNameEn': 'Grief',
+                        'onSalesItemBasicNameBaseKo': '버서커 액스', 'onSalesItemBasicNameBaseEn': 'Berserker Axe',
+                        'onSalesItemBasicItemRarityType': 'RUNE_WORD', 'onSalesItemBasicSocketCount': 5,
+                        'onSalesItemOptions': '[]',
+                    },
+                ]
+            }
+        }
+        grief = Item(ko='슬픔', en='Grief', kind='runeword', base='버서커 액스 / Berserker Axe', sockets=5,
+                     options=[['공격 속도', '34', '%'], ['피해', '375', '']])
+        with TemporaryDirectory() as tmp:
+            def fake_api(path, payload=None):
+                if path == '/fast-item-list':
+                    return 'ok', 200, '', {'rval': {'data': [{'id': 569, 'ko': '슬픔', 'en': 'Grief', 'itemRarityType': 'RUNE_WORD', 'aliasesKo': '고뇌'}]}}
+                return 'ok', 200, '', completed_payload
+            store = Store(tmp)
+            eng = Engine(store, self.d, fetch_cube_api=fake_api)
+            rows, res = eng.cube_completed_history(grief, season='ladder', mode='sc')
+            self.assertEqual(res.status, 'ok')
+            self.assertEqual([r.posted for r in rows], [d_recent + ' 14:30', d_old + ' 11:00'])
+            # Daily snapshot uses real endDate (d_recent), not createDate (d_old)
+            hist7 = store.history(grief.key, 7, ['site'], 'ladder', 'sc')
+            self.assertEqual(len(hist7), 1)
+            self.assertEqual((hist7[0]['day'], hist7[0]['median']), (d_recent, 7500.0))
+
+            app = QApplication.instance() or QApplication([])
+            w = Window(store, eng)
+            try:
+                w.set_item(grief)
+                w.history_fetched(grief, (rows, res))
+                app.processEvents()
+                # Default 7-day period shows only the 2-day-old completed trade
+                self.assertEqual(w.completed_table.rowCount(), 1)
+                self.assertEqual(w.completed_table.item(0, 0).text(), d_recent + ' 14:30')
+                self.assertIn('피해 376', w.completed_table.item(0, 4).text())
+                self.assertEqual(w.completed_table.item(0, 5).text(), '7,500')
+            finally:
+                w.close()
+
+    def test_rare_circlet_resolves_category_not_random_name(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from model import Item, Query
+        from sites import Engine, resolve_cube_fil_entry
+        from store import Store
+
+        catalog = [
+            {'id': 1554, 'ko': '레어 써클릿 소서리스 스킬', 'en': 'Rare Circlet Sorceress Skill', 'rarity': 'RARE', 'aliases': ['레어 원소술사 패캐 써클릿']},
+            {'id': 1555, 'ko': '레어 써클릿 달려 패캐', 'en': 'Rare Circlet FRW FCR', 'rarity': 'RARE', 'aliases': ['레어 달려 패캐 써클릿']},
+            {'id': 1755, 'ko': '레어 써클릿 악마술사 스킬', 'en': 'Rare Circlet Warlock Skill', 'rarity': 'RARE', 'aliases': ['레어 워록 패캐 써클릿']},
+        ]
+        rare_circlet = Item(
+            ko='구울관모', en='', kind='rare', base='써클릿 / Circlet',
+            options=[['기괴 기술+2', '2', ''], ['달리기/걷기 속도', '20', '%'], ['시전 속도', '20', '%'], ['힘', '20', ''], ['모든 저항', '18', '']],
+            raw='구울관모\n써클릿\n기괴 기술 +2 (악마술사 전용)\n달리기/걷기 속도 +20%\n시전 속도 +20%',
+        )
+        fid, label = resolve_cube_fil_entry(catalog, rare_circlet)
+        self.assertEqual((fid, label), (1755, '레어 써클릿 악마술사 스킬'))
+
+        # Ensure coronet/tiara/diadem listings are kept (never filtered out by '구울관모')
+        api_payload = {
+            'rval': {
+                'data': [{
+                    'id': 8801, 'd2REXGameType': 'REIGN_OF_THE_WARLOCK', 'd2REXPlatformType': 'PC',
+                    'd2REXLadderType': 'LADDER', 'd2REXGameModeType': 'SOFTCORE', 'onSaleMarketType': 'SELLOFF',
+                    'onSalesBasicStatus': 'IN_PROGRESS_SALE', 'amount': 50000, 'quantity': 1,
+                    'createDate': '2026-12-01T12:00:00',
+                    'onSalesItemBasicNameKo': '', 'onSalesItemBasicNameEn': '',
+                    'onSalesItemBasicNameBaseKo': '티아라', 'onSalesItemBasicNameBaseEn': 'Tiara',
+                    'fastItemListNameKo': '레어 써클릿 악마술사 스킬',
+                    'onSalesItemBasicItemRarityType': 'RARE', 'onSalesItemBasicSocketCount': 0,
+                    'onSalesItemOptions': json.dumps([
+                        {'on_sales_item_option_is_fixed_value': 'true', 'on_sales_item_option_filter_name_ko': '기괴 기술 (악마술사 전용)',
+                         'on_sales_item_option_modifier_name_ko': '기괴 기술 +$0 (악마술사 전용)',
+                         'on_sales_item_option_values': [{'item_option_value_number_value': '2', 'item_option_value_range_value': '기괴 기술 +2 (악마술사 전용)'}]},
+                        {'on_sales_item_option_is_fixed_value': 'true', 'on_sales_item_option_filter_name_ko': '시전 속도',
+                         'on_sales_item_option_modifier_name_ko': '시전 속도 +$0%',
+                         'on_sales_item_option_values': [{'item_option_value_number_value': '20', 'item_option_value_range_value': '시전 속도 +20%'}]},
+                    ]),
+                }]
+            }
+        }
+        with TemporaryDirectory() as tmp:
+            def fake_api(path, payload=None):
+                if path == '/fast-item-list':
+                    return 'ok', 200, '', {'rval': {'data': [{'id': 1755, 'ko': '레어 써클릿 악마술사 스킬', 'en': 'Rare Circlet Warlock Skill', 'itemRarityType': 'RARE', 'aliasesKo': '레어 워록 패캐 써클릿'}]}}
+                return 'ok', 200, '', api_payload
+            eng = Engine(Store(tmp), self.d, fetch_cube_api=fake_api)
+            rows, out = eng.run(Query(rare_circlet, sites=['chaoscube'], season='ladder', mode='sc'))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].title, '레어 티아라')
+            self.assertEqual((rows[0].options['class_skills_warlock'], rows[0].options['fcr']), (2.0, 20.0))
+
+    def test_gpt_audit_bug_regressions(self):
+        from tempfile import TemporaryDirectory
+        from model import Item, Listing, Query
+        from pricing import item_key_rolls, score_listing, summarize_prices
+        from sites import Engine, resolve_cube_fil_entry
+        from store import Store
+
+        # #2: Unique/named item must NEVER fall back to Rare/Magic category
+        catalog = [{'id': 1554, 'ko': '레어 써클릿 소서리스 스킬', 'en': 'Rare Circlet Sorceress Skill', 'rarity': 'RARE', 'aliases': []}]
+        griffon = Item(ko='그리폰의 눈', en="Griffon's Eye", kind='unique', base='다이어뎀 / Diadem')
+        self.assertEqual(resolve_cube_fil_entry(catalog, griffon), (None, ''))
+
+        # #6: 429 block stops all further API requests AND does not fall back to HTML
+        with TemporaryDirectory() as tmp:
+            api_calls = []
+            html_calls = []
+            def blocked_api(path, payload=None):
+                api_calls.append(path)
+                if path == '/fast-item-list':
+                    return 'ok', 200, '', {'rval': {'data': [{'id': 569, 'ko': '슬픔', 'en': 'Grief', 'itemRarityType': 'RUNE_WORD', 'aliasesKo': ''}]}}
+                return 'blocked', 429, '요청 제한', None
+            def fail_html(url):
+                html_calls.append(url)
+                return 'ok', 200, '', ''
+            eng = Engine(Store(tmp), self.d, fetch=fail_html, fetch_cube_api=blocked_api)
+            grief = Item(ko='슬픔', en='Grief', kind='runeword', base='페이즈 블레이드 / Phase Blade')
+            rows, res = eng.run(Query(grief, sites=['chaoscube'], season='all', mode='all', completed=True))
+            self.assertEqual(rows, [])
+            self.assertEqual(res['chaoscube'].status, 'blocked')
+            self.assertEqual(api_calls.count('/add-item-conditions'), 1)
+            self.assertEqual(html_calls, [])
+
+        # #13 + #14 + #15: Class skills don't collide across classes, ethereal=0 penalizes ethereal item, buy/sell never average
+        sor_circ = Item(ko='유령 관모', kind='rare', base='써클릿 / Circlet', ethereal=True,
+                        options=[['원소술사 기술 레벨 +2', '2', ''], ['시전 속도', '20', '%']],
+                        raw='유령 관모\n써클릿\n원소술사 기술 레벨 +2 (원소술사 전용)\n시전 속도 +20%')
+        krolls = item_key_rolls(sor_circ)
+        pal_listing = Listing('10', '레어 다이어뎀', 'https://www.chaoscube.co.kr/exchange/detail/10',
+                              side='sell', season='ladder', mode='sc', price=1000, price_raw='1,000', currency='CP',
+                              options={'class_skills_pal': 2.0, 'fcr': 20.0, 'ethereal': 0})
+        sc_pal = score_listing(pal_listing, sor_circ, krolls)
+        # Must NOT match sorceress skill and must penalize ethereal mismatch (ethereal=0 vs True)
+        self.assertEqual(sc_pal.matched_count, 1)
+        self.assertLess(sc_pal.similarity, 90)
+
+        buy_row = Listing('11', '레어 다이어뎀', 'https://www.chaoscube.co.kr/exchange/detail/11',
+                          side='buy', season='ladder', mode='sc', price=100, price_raw='100', currency='CP',
+                          options={'class_skills_sor': 2.0, 'fcr': 20.0, 'ethereal': 1})
+        sell_row = Listing('12', '레어 다이어뎀', 'https://www.chaoscube.co.kr/exchange/detail/12',
+                           side='sell', season='ladder', mode='sc', price=1000, price_raw='1,000', currency='CP',
+                           options={'class_skills_sor': 2.0, 'fcr': 20.0, 'ethereal': 1})
+        scores = {(r.site, r.id): score_listing(r, sor_circ, krolls) for r in (buy_row, sell_row)}
+        _, est = summarize_prices([buy_row, sell_row], sor_circ, krolls, scores)
+        self.assertIn('판매 1,000 CP', est)
+        self.assertIn('구매 100 CP', est)
+        self.assertNotIn('550 CP', est)
+
+        # #3 + #4: listing_variant uses actual listing traits, and two rare items don't collide on run_id=0 PK
+        with TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            a = Item(ko='구울관모', kind='rare', base='써클릿 / Circlet', ethereal=True)
+            b = Item(ko='유령관모', kind='rare', base='다이어뎀 / Diadem', ethereal=False)
+            shared = Listing('777', '레어 티아라', 'https://www.chaoscube.co.kr/exchange/detail/777',
+                             side='sell', season='ladder', mode='sc', price=5000, price_raw='5,000', currency='CP',
+                             completed=True, base='티아라', posted='2026-12-01 12:00', observed='2026-12-01T12:00:00+09:00',
+                             options={'ethereal': 0})
+            store.record_completed(a, [shared])
+            store.record_completed(b, [shared])
+            self.assertEqual(len(store.history(a.key, 30, ['site'])), 1)
+            self.assertEqual(len(store.history(b.key, 30, ['site'])), 1)
+            self.assertEqual(store.history(a.key, 30, ['site'])[0]['variant'], '')
+
+        # #16: skin_grammar must not mislabel 생명력 회복 / 마나 재생 / 생명력 흡수 as 생명력 / 마나
+        parsed = self.d.parse_skin('질풍의 껍질\n반지\n시전 속도 +10%\n생명력 회복 +6\n마나 재생 25%\n적중당 생명력 8% 훔침')
+        labels = [row[0] for row in parsed.options]
+        self.assertNotIn('생명력', labels)
+        self.assertNotIn('마나', labels)
+
+    def test_traderie_rare_single_shot_and_direct_browser_link(self):
+        from tempfile import TemporaryDirectory
+        from urllib.parse import parse_qs, urlsplit
+        from model import Item, Query
+        from pricing import item_key_rolls, score_listing, summarize_prices
+        from sites import ADAPTERS, Engine
+        from store import Store
+        import traderie as tr
+
+        ghoul = Item(
+            ko='구울 관모', en='', kind='rare', base='써클릿 / Circlet',
+            options=[
+                ['기괴 기술+2', '2', ''],
+                ['달리기/걷기 속도', '20', '%'],
+                ['시전 속도', '20', '%'],
+                ['힘', '20', ''],
+                ['마나', '72', ''],
+                ['모든 저항', '18', ''],
+            ],
+            raw='구울 관모\n써클릿\n기괴 기술 +2 (악마술사 전용)\n달리기/걷기 속도 +20%\n시전 속도 +20%\n힘 +20\n마나 +72\n모든 저항 +18',
+        )
+        # Pre-stored base ID resolution (no /items lookup)
+        self.assertEqual(tr.resolve_base_target(ghoul), ('3694218278', 'Circlet', '써클릿'))
+        self.assertEqual(tr.resolve_base_target(Item(ko='강철의 작은 부적', kind='charm', base='')), ('3551993524', 'Small Charm', '작은 부적'))
+        self.assertEqual(tr.resolve_base_target(Item(ko='진홍빛 주얼', kind='jewel', base='')), ('2732223103', 'Jewel', '주얼'))
+        # Auto filters pick Eldritch (1547) + FCR (520)
+        self.assertEqual(tr.rare_auto_filters(ghoul), [(1547, 2, '기괴 기술'), (520, 20, '패캐')])
+
+        # Direct filtered browser link points straight to /product/3694218278 with prop_Rarity + prop_1547Min + prop_520Min
+        q = Query(ghoul, sites=['traderie'], side='both', season='ladder', mode='sc', platform='pc')
+        links = ADAPTERS['traderie'].links(q)
+        self.assertIn('/product/3694218278', links[0].url)
+        qs = parse_qs(urlsplit(links[0].url).query)
+        self.assertEqual(qs.get('prop_Rarity'), ['rare'])
+        self.assertEqual(qs.get('prop_1547Min'), ['2'])
+        self.assertEqual(qs.get('prop_520Min'), ['20'])
+
+        # Single-shot /listings query (ZERO /items calls, exactly 1 GET even when side='both')
+        calls = []
+        sample_payload = {
+            'listings': [
+                {
+                    'id': 'tr_rare_1', 'item_id': '3694218278', 'selling': True, 'active': True, 'completed': False,
+                    'created_at': '2026-12-01T12:00:00+00:00', 'updated_at': '2026-12-01T12:00:00+00:00',
+                    'prices': [{'name': 'Jah Rune', 'quantity': 10, 'group': 0}],
+                    'properties': [
+                        {'property_id': 797, 'name': 'Rarity', 'type': 'string', 'string': 'rare'},
+                        {'property_id': 800, 'name': 'Ladder', 'type': 'bool', 'bool': True},
+                        {'property_id': 799, 'name': 'Mode', 'type': 'string', 'string': 'softcore'},
+                        {'property_id': 798, 'name': 'Platform', 'type': 'string', 'string': 'PC'},
+                        {'property_id': 1547, 'name': '+{{value}} to Eldritch Skills (Warlock Only)', 'type': 'number', 'number': 2},
+                        {'property_id': 520, 'name': '+{{value}}% Faster Cast Rate', 'type': 'number', 'number': 20},
+                        {'property_id': 441, 'name': '+{{value}} to All Resistances', 'type': 'number', 'number': 17},
+                        {'property_id': 437, 'name': '+{{value}} to Strength', 'type': 'number', 'number': 15},
+                    ],
+                },
+                {
+                    # Magic rarity must be rejected for rare query
+                    'id': 'tr_magic_bad', 'item_id': '3694218278', 'selling': True, 'active': True, 'completed': False,
+                    'created_at': '2026-12-01T12:00:00+00:00', 'updated_at': '2026-12-01T12:00:00+00:00',
+                    'prices': [{'name': 'Ist Rune', 'quantity': 1, 'group': 0}],
+                    'properties': [
+                        {'property_id': 797, 'name': 'Rarity', 'type': 'string', 'string': 'magic'},
+                        {'property_id': 800, 'name': 'Ladder', 'type': 'bool', 'bool': True},
+                        {'property_id': 799, 'name': 'Mode', 'type': 'string', 'string': 'softcore'},
+                        {'property_id': 798, 'name': 'Platform', 'type': 'string', 'string': 'PC'},
+                    ],
+                },
+            ]
+        }
+        with TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            store.save_settings({'traderie_enabled': True})
+            def fake_tr(url):
+                calls.append(url)
+                return 'ok', 200, '', sample_payload
+            eng = Engine(store, self.d, fetch=lambda u: self.fail(u), fetch_traderie=fake_tr)
+            rows, res = eng.run(q, allow_traderie=True)
+            self.assertEqual(len(calls), 1)
+            self.assertIn('/listings?', calls[0])
+            req_qs = parse_qs(urlsplit(calls[0]).query)
+            self.assertEqual(req_qs.get('item'), ['3694218278'])
+            self.assertEqual(req_qs.get('prop_Rarity'), ['rare'])
+            self.assertEqual(req_qs.get('prop_1547Min'), ['2'])
+            self.assertEqual(req_qs.get('prop_520Min'), ['20'])
+            self.assertEqual(res['traderie'].status, 'ok')
+            self.assertEqual([r.id for r in rows], ['tr_rare_1'])
+            self.assertEqual(rows[0].title, '레어 써클릿')
+            self.assertEqual(rows[0].options.get('class_skills_warlock'), 2)
+            self.assertEqual(rows[0].options.get('fcr'), 20)
+            self.assertEqual(rows[0].options.get('@res'), 17)
+            self.assertEqual(rows[0].options.get('str'), 15)
+            krolls = item_key_rolls(ghoul)
+            sc = score_listing(rows[0], ghoul, krolls)
+            self.assertIsNotNone(sc.similarity)
+            self.assertGreaterEqual(sc.similarity, 70)
+            _, est = summarize_prices(rows, ghoul, krolls, {('traderie', 'tr_rare_1'): sc})
+            self.assertIn('트레더리 호가 10× Jah Rune', est)
+
+
+if __name__ == '__main__':
+    unittest.main()

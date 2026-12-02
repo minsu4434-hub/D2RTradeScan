@@ -1,0 +1,75 @@
+kind,ko,en,aliases,tier
+unique,할리퀸 관모,Harlequin Crest,샤코|유닉샤코|할리퀸 크레스트,
+unique,안다리엘의 두개골,Andariel's Visage,안다뚝|안다리엘 뚜껑,
+unique,요르단의 반지,The Stone of Jordan,조던|조던링|SOJ,
+unique,마라의 만화경,Mara's Kaleidoscope,마라,
+unique,거미 그물띠,Arachnid Mesh,스웹|스웹벨트,
+unique,독사마술사의 가죽,Skin of the Vipermagi,구교복|소서구교복,
+unique,어스름의 덫,Gloom's Trap,,
+unique,천둥신의 박력,Thundergod's Vigor,썬더갓|선더갓의 비거,
+unique,금박 허리띠,Goldwrap,,
+unique,그리폰의 눈,Griffon's Eye,다뎀|그리폰,
+unique,어나이얼러스,Annihilus,애니참|애니힐러스,
+unique,지옥불 횃불,Hellfire Torch,횃불,
+unique,기드의 행운,Gheed's Fortune,기드참,
+unique,마수,Magefist,메피장,
+unique,전쟁 여행자,War Traveler,배추,
+unique,선혈 기수,Gore Rider,고어,
+unique,망울,The Oculus,신오브,
+unique,죽음의 깊이,Death's Fathom,샤드,
+unique,폭풍막이,Stormshield,스톰쉴드,
+unique,잠복하는 추위의 파열,Latent Cold Rupture,,
+unique,새로워진 불길의 균열,Renewed Flame Rift,,
+unique,추위의 파열,Cold Rupture,,
+unique,불길의 균열,Flame Rift,,
+unique,천상의 틈,Crack of the Heavens,,
+unique,부패의 분열,Rotting Fissure,,
+unique,뼈의 분쇄,Bone Break,,
+unique,칠흑의 천공,Black Cleft,,
+set,탈 라샤의 보호,Tal Rasha's Guardianship,탈갑|탈 라샤의 랩,
+set,탈 라샤의 선고,Tal Rasha's Adjudication,탈목,
+set,탈 라샤의 호라드림 관모,Tal Rasha's Horadric Crest,탈뚜,
+set,불멸왕의 영혼집,Immortal King's Soul Cage,임모갑|불멸왕 갑옷,
+set,트래그울의 발톱,Trang-Oul's Claws,트랑장,
+runeword,수수께끼,Enigma,수수,
+runeword,무한,Infinity,무공,
+runeword,슬픔,Grief,고뇌,
+runeword,인내,Fortitude,,
+runeword,소집,Call to Arms,콜투|CTA,
+runeword,영혼,Spirit,스피릿,
+runeword,통찰,Insight,통찰력,
+runeword,신념,Faith,신뢰,
+runeword,불사조,Phoenix,,
+runeword,모자이크,Mosaic,,
+runeword,참나무의 심장,Heart of the Oak,오심|HOTO,
+runeword,연기,Smoke,,
+runeword,잠행,Stealth,스텔스,
+runeword,긍지,Pride,,
+runeword,야수,Beast,,
+runeword,죽음,Death,,
+base,샤코,Shako,,엘리트
+base,모너크,Monarch,,엘리트
+base,메이지 플레이트,Mage Plate,,익셉셔널
+base,아콘 플레이트,Archon Plate,,엘리트
+base,더스크 슈라우드,Dusk Shroud,,엘리트
+base,수수께끼용 브레스트 플레이트,Breast Plate,브레스트 플레이트,노말
+base,페이즈 블레이드,Phase Blade,,엘리트
+base,버서커 액스,Berserker Axe,,엘리트
+base,크리스탈 소드,Crystal Sword,,노말
+base,쓰레셔,Thresher,,엘리트
+base,자이언트 쓰레셔,Giant Thresher,,엘리트
+base,그레이트 폴액스,Great Poleaxe,,엘리트
+base,와이어 플리스,Wire Fleece,,엘리트
+base,데몬헤드,Demonhead,,엘리트
+base,세이크리드 아머,Sacred Armor,신성한 갑옷,엘리트
+base,로러케이티드 메일,Loricated Mail,,엘리트
+base,래커드 플레이트,Lacquered Plate,,엘리트
+base,리플렉스 보우,Reflex Bow,,노말
+charm,작은 부적,Small Charm,스몰참|스몰 차암,
+charm,큰 부적,Large Charm,라지참|라지 차암,
+charm,거대 부적,Grand Charm,그랜드참|그랜드 차암,
+other,공포의 열쇠,Key of Terror,공포키,
+other,증오의 열쇠,Key of Hate,증오키,
+other,파괴의 열쇠,Key of Destruction,파괴키,
+other,최상급 자수정,Perfect Amethyst,퍼자|퍼자수정,최상급
+other,최상급 해골,Perfect Skull,퍼해골,최상급
