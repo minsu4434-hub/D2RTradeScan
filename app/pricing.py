@@ -1,6 +1,7 @@
 """Key price-driving roll extraction, listing similarity scoring, and comparable price summary."""
 from collections import defaultdict
 from dataclasses import dataclass
+import re
 from statistics import median
 
 from model import LABELS, OPTIONS, SITES, compact, item_rolls, number, option_key
@@ -56,12 +57,20 @@ CANONICAL_CHECK_ALIASES = {
     'item_magicbonus': 'mf',
     'item_goldbonus': 'gf',
     'item_crushingblow': 'cb',
+    'class_sor': 'class_skills_sor',
+    'class_pal': 'class_skills_pal',
+    'class_ama': 'class_skills_ama',
+    'class_asn': 'class_skills_asn',
+    'class_nec': 'class_skills_nec',
+    'class_bar': 'class_skills_bar',
+    'class_dru': 'class_skills_dru',
+    'class_warlock': 'class_skills_warlock',
 }
 
 
 def class_skill_key(text, context=''):
     """Return a specific skill-tree key (e.g. 'skill_sor_ltng') or class-skill key (e.g. 'class_skills_sor')."""
-    blob = compact(text)
+    blob = re.sub(r'[+\-−]?\d+', '', compact(text))
     if any(ex in blob for ex in INDIVIDUAL_SKILL_EXCLUSIONS):
         return f'staffmod:{blob}'
     for key, _, needles in SKILL_TREE_RULES:
@@ -71,7 +80,7 @@ def class_skill_key(text, context=''):
         if any(n in blob for n in needles):
             return key
     if context:
-        cblob = compact(context)
+        cblob = re.sub(r'[+\-−]?\d+', '', compact(context))
         for key, _, needles in SKILL_TREE_RULES:
             if any(n in cblob for n in needles):
                 return key
@@ -199,33 +208,46 @@ def _item_option_map(item):
         if val is None or '캐릭터 레벨에 비례' in label or 'Based on Character Level' in label:
             continue
         c = compact(label)
-        if c.startswith('적의독저항'):
+        low = label.casefold()
+        if c.startswith('적의독저항') or 'enemy poison resistance' in low:
             k = 'passive_pois_pierce'
-        elif c.startswith('적의번개저항'):
+        elif c.startswith('적의번개저항') or 'enemy lightning resistance' in low:
             k = 'passive_ltng_pierce'
-        elif c.startswith('적의냉기저항'):
+        elif c.startswith('적의냉기저항') or 'enemy cold resistance' in low:
             k = 'passive_cold_pierce'
-        elif c.startswith('적의화염저항'):
+        elif c.startswith('적의화염저항') or 'enemy fire resistance' in low:
             k = 'passive_fire_pierce'
-        elif c == '추가방어력':
+        elif '번개기술피해' in c or 'lightning skill damage' in low:
+            k = 'passive_ltng_mastery'
+        elif '냉기기술피해' in c or 'cold skill damage' in low:
+            k = 'passive_cold_mastery'
+        elif '화염기술피해' in c or 'fire skill damage' in low:
+            k = 'passive_fire_mastery'
+        elif '독기술피해' in c or 'poison skill damage' in low:
+            k = 'passive_pois_mastery'
+        elif c == '추가방어력' or (low.startswith('+') and 'defense' in low and '%' not in low):
             k = 'bonus_def'
         elif c == '적처치시생명력':
             k = 'heal_kill'
         elif c == '적처치시마나':
             k = 'mana_kill'
-        elif '전투지시' in c or 'battle orders' in label.casefold():
+        elif '전투지시' in c or 'battle orders' in low:
             k = 'oskill:Battle Orders'
+        elif '전투명령' in c or 'battle command' in low:
+            k = 'oskill:Battle Command'
+        elif '전투의함성' in c or 'battle cry' in low:
+            k = 'oskill:Battle Cry'
         elif (
             (('기술' in c and ('전용' in c or '레벨' in c or c.endswith('기술') or '기술+' in label or '기술 +' in label))
-             or ('skill' in label.casefold() and 'all skills' not in label.casefold())
+             or ('skill' in low and 'all skills' not in low and 'skill damage' not in low)
              or any(t in c for t in ('공격오라', '방어오라', '함성', '저주', '무술', '그림자단련', '전투숙련', '독과뼈', '창과투창', '활과쇠뇌', '지속효과', '변신기술', '덫'))
-             or any(t in label.casefold() for t in ('traps (', 'curses (', 'warcries (', 'martial arts (', 'shadow disciplines (', 'offensive auras (', 'defensive auras (')))
+             or any(t in low for t in ('traps (', 'curses (', 'warcries (', 'martial arts (', 'shadow disciplines (', 'offensive auras (', 'defensive auras (')))
             and not c.startswith('모든기술')
         ):
             k = class_skill_key(label, item.raw)
-        elif '생명력흡수' in c or 'life stolen' in label.casefold():
+        elif '생명력흡수' in c or 'life stolen' in low:
             k = 'lifedrainmindam'
-        elif '마나흡수' in c or 'mana stolen' in label.casefold():
+        elif '마나흡수' in c or 'mana stolen' in low:
             k = 'manadrainmindam'
         elif c.startswith(('필요힘', '필요민첩', '대상의', '악마에게', '언데드에게', '한손피해', '양손피해')):
             continue
@@ -237,8 +259,8 @@ def _item_option_map(item):
         else:
             values.setdefault(k, val)
         units.setdefault(k, unit)
-    # Only fall back to option_checks when item.options is empty (manual edits in item.options are authoritative!)
-    if not item.options:
+    # Only fall back to option_checks when item.options is empty AND item has no raw OCR text (deliberate deletion stays empty!)
+    if not item.options and not item.raw:
         for k, rec in (item.option_checks or {}).items():
             if rec.get('status') == 'variable' and rec.get('value') is not None:
                 ck = CANONICAL_CHECK_ALIASES.get(k, k)
@@ -260,7 +282,9 @@ def item_key_rolls(item):
             if val is None:
                 val = values.get(key)
             if val is None:
-                val = values.get(option_key(spec.label))
+                opt_k = option_key(spec.label)
+                if opt_k != 'dmg' or ck == 'dmg':
+                    val = values.get(opt_k)
             if val is None:
                 continue
             w = ROLL_WEIGHTS.get(ck, ROLL_WEIGHTS.get(key, 1.5))

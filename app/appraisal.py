@@ -346,15 +346,20 @@ def _grade_for_pct(pct):
     return '하급'
 
 
+CRAFTABLE_SLOTS = frozenset(('amulet', 'ring', 'gloves', 'boots', 'belt', 'shield', 'body_armor', 'circlet'))
+
+
 def _is_crafted(item, slot_key, vals):
-    """Heuristic detection for crafted items (orange/explicit kind='other' or crafted-exclusive rolls)."""
-    if item.kind == 'other':
+    """Detect crafted items ONLY on craftable slots with craft evidence (jewels and charms can NEVER be crafted)."""
+    if slot_key in ('jewel', 'small_charm', 'large_charm', 'grand_charm') or item.kind in ('jewel', 'charm', 'magic'):
+        return False
+    if slot_key == 'amulet' and (vals.get('fcr', 0) > 10 or vals.get('mana', 0) > 90 or vals.get('life', 0) > 60 or vals.get('lifedrainmindam', 0) > 6 or (item.kind == 'other' and vals.get('mana_regen', 0) >= 4)):
         return True
-    if slot_key == 'amulet' and vals.get('fcr', 0) > 10:
-        return True
-    if slot_key == 'gloves' and vals.get('cb', 0) >= 5:
+    if slot_key == 'gloves' and (vals.get('cb', 0) >= 5 or vals.get('lifedrainmindam', 0) > 3):
         return True
     if slot_key == 'ring' and (vals.get('str', 0) > 20 or vals.get('life', 0) > 40 or vals.get('lifedrainmindam', 0) > 8):
+        return True
+    if item.kind == 'other' and slot_key in CRAFTABLE_SLOTS and (vals.get('mana_regen', 0) >= 4 or vals.get('cb', 0) >= 5):
         return True
     return False
 
@@ -587,23 +592,43 @@ def _build_named_appraisal(item, vals):
     return Appraisal(code, *VERDICT_META[code], slot_label, summary, warn, reasons, safeguards, stats)
 
 
-def _slot_stat_ref(slot_key, stat_key, item, crafted):
-    """Return rarity/craft-aware (low_ref, max_val, unit, note) for a slot and stat key."""
+def _slot_stat_ref(slot_key, stat_key, item, crafted, *, raw_skill_key=''):
+    """Return rarity/craft/base-aware (low_ref, max_val, unit, note) for a slot and stat key."""
     base = SLOT_AFFIX_MAX.get(slot_key, {}).get(stat_key)
     if not base:
         return None
     lo, hi, unit, note = base
     is_magic = item.kind == 'magic'
+    base_low = f'{item.base} {item.ko} {item.en}'.casefold()
     if stat_key == 'class_skills' and is_magic and slot_key in ('circlet', 'amulet', 'gloves'):
-        return (1, 3, '', '매직 스킬트리 최대 +3')
-    if slot_key == 'amulet' and stat_key == 'fcr' and crafted:
-        return (5, 20, '%', '크래프트 캐스터 목걸이 최대 20%')
-    if slot_key == 'amulet' and stat_key == 'life' and is_magic:
-        return (10, 100, '', '매직 목걸이 생명력 최대 +100')
-    if slot_key == 'circlet' and stat_key == 'life' and is_magic:
-        return (10, 100, '', '매직 써클릿 생명력 최대 +100')
-    if slot_key == 'circlet' and stat_key == 'sockets' and is_magic:
-        return (1, 3, '', '매직 티아라/다이어뎀 최대 3홈 (써클릿/코로니트 2홈)')
+        # On Magic items, skill TREES roll up to +3, while whole-class skills (+to Amazon/Sorceress Skill Levels) cap at +2!
+        if raw_skill_key.startswith('skill_'):
+            return (1, 3, '', '매직 스킬트리 최대 +3')
+        return (1, 2, '', '매직 직업 전체 스킬 최대 +2 (단일 트리 최대 +3)')
+    if slot_key == 'amulet':
+        if stat_key == 'fcr' and crafted:
+            return (5, 20, '%', '크래프트 캐스터 목걸이 최대 20%')
+        if stat_key == 'mana':
+            if is_magic:
+                return (10, 120, '', '매직 목걸이 마나 최대 +120')
+            if crafted:
+                return (10, 110, '', '크래프트 캐스터 목걸이 마나 최대 +110')
+        if stat_key == 'mf' and is_magic:
+            return (5, 50, '%', '매직 목걸이 매찬 접두+접미 합산 최대 50%')
+        if stat_key == 'life':
+            if is_magic:
+                return (10, 100, '', '매직 목걸이 생명력 최대 +100')
+            if crafted:
+                return (10, 80, '', '크래프트 블러드 목걸이 생명력 최대 +80')
+        if stat_key == 'lifedrainmindam' and crafted:
+            return (1, 10, '%', '크래프트 블러드 목걸이 라흡 최대 10%')
+    if slot_key == 'circlet':
+        if stat_key == 'life' and is_magic:
+            return (10, 100, '', '매직 써클릿 생명력 최대 +100')
+        if stat_key == 'sockets' and is_magic:
+            if any(t in base_low for t in ('tiara', 'diadem', '티아라', '다이어뎀')):
+                return (1, 3, '', '매직 티아라/다이어뎀 최대 3홈')
+            return (1, 2, '', '매직 써클릿/코로니트 최대 2홈')
     if slot_key == 'ring' and crafted:
         if stat_key == 'str':
             return (1, 25, '', '크래프트 블러드 반지 힘 최대 +25')
@@ -613,11 +638,14 @@ def _slot_stat_ref(slot_key, stat_key, item, crafted):
             return (1, 11, '%', '크래프트 블러드 반지 라흡 최대 11%')
     if slot_key == 'gloves' and crafted and stat_key == 'lifedrainmindam':
         return (1, 6, '%', '크래프트 블러드 장갑 라흡 최대 6%')
-    if slot_key == 'jewel' and item.kind == 'rare':
-        if stat_key == 'ed':
-            return (5, 30, '%', '레어 주얼 증뎀 최대 30% (매직 최대 40%)')
-        if stat_key == '@res':
-            return (5, 10, '', '레어 주얼 올레 최대 +10 (매직 최대 +15)')
+    if slot_key == 'jewel':
+        if is_magic and stat_key == 'max_dmg':
+            return (5, 30, '', '매직 주얼 맥뎀 접두+접미 합산 최대 +30')
+        if item.kind == 'rare':
+            if stat_key == 'ed':
+                return (5, 30, '%', '레어 주얼 증뎀 최대 30% (매직 최대 40%)')
+            if stat_key == '@res':
+                return (5, 10, '', '레어 주얼 올레 최대 +10 (매직 최대 +15)')
     return (lo, hi, unit, note)
 
 
@@ -630,7 +658,7 @@ def _build_slot_stats(slot_key, item, vals, units, crafted=False, required_missi
     sk_k, sk_v = _max_class_skill(vals)
     if sk_k and sk_v > 0:
         seen.add(sk_k)
-        sref = _slot_stat_ref(slot_key, 'class_skills', item, crafted)
+        sref = _slot_stat_ref(slot_key, 'class_skills', item, crafted, raw_skill_key=sk_k)
         if sref:
             lo, hi, unit, note = sref
             pct = min(100, int(round(100.0 * sk_v / max(hi, 1))))
@@ -661,6 +689,83 @@ def _build_slot_stats(slot_key, item, vals, units, crafted=False, required_missi
     return rows
 
 
+HEADER_NON_AFFIX_KEYS = frozenset(('level', 'durability', 'qty'))
+HEADER_PREFIXES = (
+    '필요힘', '필요민첩', '요구레벨', '필요레벨', '착용가능한레벨', '내구도',
+    '한손피해', '양손피해', '투척피해', '막기확률', '수량',
+    'requiredstrength', 'requireddexterity', 'requiredlevel', 'levelrequired',
+    'durability', 'onehanddamage', 'twohanddamage', 'throwdamage', 'chancetoblock', 'quantity', 'stacksize',
+)
+USEFUL_AFFIX_KEYS = frozenset((
+    'skills', 'fcr', 'frw', 'fhr', 'ias', 'cb', 'sockets', '@res',
+    'fire_res', 'cold_res', 'light_res', 'poison_res',
+    'str', 'dex', 'life', 'mana', 'ed', 'max_dmg', 'min_dmg', 'ar',
+    'lifedrainmindam', 'manadrainmindam', 'mf', 'gf', 'dr', 'flat_dr',
+    'magic_damage_reduction', 'mana_kill', 'edef', 'mana_regen',
+))
+
+
+def _affix_capacity_summary(item, slot_key, vals, crafted):
+    """Return (short_badge, checklist_reason_text) comparing observed/useful options against D2R max affix slots."""
+    from model import option_key
+    from pricing import is_skill_key
+
+    def_is_affix = slot_key in ('small_charm', 'large_charm', 'grand_charm', 'jewel')
+    obs_lines = 0
+    if item.options:
+        for row in item.options:
+            if not row or not str(row[0]).strip():
+                continue
+            lbl = str(row[0]).strip()
+            c = compact(lbl)
+            if c.startswith(HEADER_PREFIXES):
+                continue
+            k = option_key(lbl)
+            if k in HEADER_NON_AFFIX_KEYS or (k == 'def' and not def_is_affix):
+                continue
+            obs_lines += 1
+    else:
+        obs_lines = sum(1 for k, v in vals.items() if k not in HEADER_NON_AFFIX_KEYS and (k != 'def' or def_is_affix) and v != 0)
+
+    useful_n = sum(1 for k, v in vals.items() if v > 0 and (k in USEFUL_AFFIX_KEYS or is_skill_key(k) or (k == 'def' and def_is_affix)))
+
+    if crafted:
+        badge = f'고정 3~4 + 랜덤 최대 4접사 · {obs_lines}줄 (유효 {useful_n})'
+        text = f'크래프트(레시피 고정 3~4 + 랜덤 최대 4접사 · 접두 최대 3/접미 최대 3) · 현재 {obs_lines}줄 인식 · 핵심 유효옵 {useful_n}개'
+        return badge, text
+    if slot_key == 'jewel':
+        if item.kind == 'rare':
+            cap = 4
+            extra = ' (복합 접사·합산 표기 포함)' if obs_lines > cap else ''
+            badge = f'최대 4접사 · {obs_lines}줄 (유효 {useful_n})'
+            text = f'레어 주얼 최대 4접사(접두·접미 합산) · 현재 {obs_lines}줄 인식{extra} · 핵심 유효옵 {useful_n}개'
+            return badge, text
+        if item.kind == 'magic':
+            cap = 2
+            extra = ' (복합 접사·합산 표기 포함)' if obs_lines > cap else ''
+            badge = f'최대 2접사 · {obs_lines}줄 (유효 {useful_n})'
+            text = f'매직 주얼 최대 2접사(접두 1 · 접미 1) · 현재 {obs_lines}줄 인식{extra} · 핵심 유효옵 {useful_n}개'
+            return badge, text
+        # Generic kind='jewel' without confirmed rarity: never guess rare from line count (compound affixes can have 3+ lines!)
+        badge = f'매직 2 / 레어 4접사 · {obs_lines}줄 (유효 {useful_n})'
+        text = f'주얼(매직 최대 2접사 / 레어 최대 4접사) · 현재 {obs_lines}줄 인식 · 핵심 유효옵 {useful_n}개'
+        return badge, text
+    if item.kind == 'rare':
+        cap = 6
+        extra = ' (복합 접사·합산 표기 포함)' if obs_lines > cap else ''
+        badge = f'최대 6접사 · {obs_lines}줄 (유효 {useful_n})'
+        text = f'레어 장비 최대 6접사(접두 최대 3 · 접미 최대 3) · 현재 {obs_lines}줄 인식{extra} · 핵심 유효옵 {useful_n}개'
+        return badge, text
+    if item.kind in ('magic', 'charm'):
+        cap = 2
+        kind_lbl = '매직 부적' if item.kind == 'charm' else '매직 장비'
+        extra = ' (복합 접사 포함)' if obs_lines > cap else ''
+        badge = f'최대 2접사 · {obs_lines}줄 (유효 {useful_n})'
+        text = f'{kind_lbl} 최대 2접사(접두 1 · 접미 1) · 현재 {obs_lines}줄 인식{extra} · 핵심 유효옵 {useful_n}개'
+        return badge, text
+    return '', ''
+
+
 def appraise_item(item):
     """Appraise any D2R item into Verdict + Reasons + Safeguards + Stat-vs-Max Breakdown."""
     if not (item.ko or item.en or item.options):
@@ -681,6 +786,11 @@ def appraise_item(item):
     safeguards = _special_safeguards(item, vals, slot_key)
     reasons = []
     missing_req = []
+    affix_badge, affix_text = _affix_capacity_summary(item, slot_key, vals, crafted)
+    if affix_badge:
+        slot_label = f'{slot_label}  ·  {affix_badge}'
+    if affix_text:
+        reasons.append(('접사 수', affix_text))
 
     if item.kind == 'base':
         sock = max(item.sockets or 0, int(vals.get('sockets', 0)))

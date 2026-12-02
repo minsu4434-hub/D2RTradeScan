@@ -245,8 +245,8 @@ class Window(QMainWindow):
         b.addWidget(hbox(helpwrap(self.zoom,'C-04','확대'),self.zooml,p_lbl,self.ocr_profile))
 
         # --- LEFT 02: Recognized Item ---
-        box,b=card('인식된 아이템','틀린 글자가 있으면 직접 고칠 수 있습니다'); ll.addWidget(box,1)
-        self.ko=QLineEdit(); self.en=QLineEdit(); self.ko.setPlaceholderText('예: 슬픔, 수수께끼'); self.en.setPlaceholderText('예: Grief, Enigma')
+        box,b=card('인식된 아이템','스샷 없이도 아이템명·줄임말(구탄/신탄/신라세/샤코 등)을 직접 입력해 검색할 수 있습니다'); ll.addWidget(box,1)
+        self.ko=QLineEdit(); self.en=QLineEdit(); self.ko.setPlaceholderText('예: 슬픔, 샤코, 구탄, 신탄, 신라세, 수수'); self.en.setPlaceholderText('예: Grief, Enigma')
         self.kind=combo(KINDS.items(),'other'); self.base=QLineEdit(); self.base.setPlaceholderText('예: 페이즈 블레이드')
         self.sockets=spin(0,6,0); self.eth=QCheckBox('무형(에테리얼)')
         b.addWidget(hbox(helpwrap(self.ko,'C-10','한글'),helpwrap(self.en,'C-11','영문')))
@@ -649,8 +649,21 @@ class Window(QMainWindow):
             if ok:hits=[hits[options.index(choice)]]
         if len(hits)==1:
             kind,ko,en,_,tier=hits[0]
-            self.ko.setText(ko); self.en.setText(en); choose(self.kind,kind); self.item=replace(self.item,tier=tier)
-            self.set_conf_badge('사전 매핑 확인')
+            changed_identity = bool((self.item.ko or self.item.en) and (self.item.kind, self.item.ko, self.item.en) != (kind, ko, en))
+            self.map_busy=True
+            try:
+                self.ko.setText(ko); self.en.setText(en); choose(self.kind,kind)
+                if changed_identity:
+                    self.base.clear(); self.sockets.setValue(0); self.eth.setChecked(False)
+                    self.opt.setRowCount(0); self.raw.clear(); self.filters=[]; self.show_filters()
+                    self.item=Item(ko=ko, en=en, kind=kind, tier=tier, confidence='높음')
+                else:
+                    self.item=replace(self.item,tier=tier)
+                self.set_conf_badge('사전 매핑 확인')
+            finally:
+                self.map_busy=False
+            if changed_identity:
+                self.fill_options()
         else:
             # Do not silently retain a translation for a previous name after its name was replaced.
             old=getattr(self.item,source)
@@ -661,9 +674,12 @@ class Window(QMainWindow):
             self.set_item(updated)
         else:
             self.item=updated
+            self.update_appraisal()
 
     def read_item(self):
-        return reconcile(self.item,replace(self.item,ko=self.ko.text().strip(),en=self.en.text().strip(),kind=self.kind.currentData(),base=self.base.text().strip(),sockets=self.sockets.value(),ethereal=self.eth.isChecked(),options=option_rows(self.opt)))
+        opts = option_rows(self.opt)
+        checks = {} if not opts else self.item.option_checks
+        return reconcile(self.item,replace(self.item,ko=self.ko.text().strip(),en=self.en.text().strip(),kind=self.kind.currentData(),base=self.base.text().strip(),sockets=self.sockets.value(),ethereal=self.eth.isChecked(),options=opts,option_checks=checks))
 
     def edit(self):
         editor=Edit(self,self.read_item(),self.pix)
@@ -735,6 +751,15 @@ class Window(QMainWindow):
 
     def search(self,checked=False,*,force=False,previous=False,allow_traderie=False):
         if self.work is not None:return
+        if not previous:
+            ko_now, en_now = self.ko.text().strip(), self.en.text().strip()
+            if (self.ko.hasFocus() and ko_now) or (ko_now and ko_now != self.item.ko):
+                self.map_name('ko')
+            elif (self.en.hasFocus() and en_now) or (en_now and en_now != self.item.en):
+                self.map_name('en')
+            elif ko_now and not en_now and self.kind.currentData()=='other':
+                if len(self.dictionary.find(ko_now)[0])==1:
+                    self.map_name('ko')
         q=self.last_query if previous else self.make_query()
         if q is None:return
         if not (q.item.ko or q.item.en):self.status.setText('아이템 이름이 비어 있습니다. 인식 결과에서 이름을 확인해 주세요.'); return

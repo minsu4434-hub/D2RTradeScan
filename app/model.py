@@ -15,7 +15,7 @@ OPTIONS = {
     'max_res': ('최대 저항', 'maximum resist'), 'ed': ('증가 피해', 'enhanced damage', '피해 증가'),
     'edef': ('방어력 증가', '증가 방어', 'enhanced defense'), 'ias': ('공격 속도', 'increased attack speed'),
     'fcr': ('시전 속도', 'faster cast rate', '패캐', '시킨 속도', '시진해 속도'), '@res': ('모든 저항', 'all resistances', 'all resist', '올레'),
-    'life': ('생명력', '생명', 'life'), 'mana': ('마나', 'mana'), 'dex': ('민첩', 'dexterity'),
+    'life': ('생명력', '생명', 'life'), 'mana_regen': ('마나 재생', 'regenerate mana'), 'mana': ('마나', 'mana'), 'dex': ('민첩', 'dexterity'),
     'str': ('힘', 'strength'), 'vit': ('활력', 'vitality'), 'energy': ('마력', 'energy'),
     'mf': ('매직 아이템 발견', '마법 아이템 발견', 'magic items', 'magic ltems', '매찬'), 'gf': ('골드 발견', 'extra gold', '금화 획득', '괴물에게서 얻는 금화'),
     'def': ('방어력', 'defense'), 'max_dmg': ('최대 피해', 'maximum damage', '맥뎀'), 'min_dmg': ('최소 피해', 'minimum damage', '민뎀'),

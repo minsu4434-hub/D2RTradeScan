@@ -244,19 +244,21 @@ def rare_auto_filters(item):
         if val is None or val <= 0 or '캐릭터 레벨에 비례' in label or 'Based on Character Level' in label:
             continue
         c = compact(label)
+        c_nonum = re.sub(r'[+\-−]?\d+', '', c)
         excl = ('전투의함성', 'battlecry', '전투지시', 'battleorders', '전투명령', 'battlecommand')
-        if skill_pick is None and not any(ex in c for ex in excl) and (
-            ('기술' in c or 'skill' in label.casefold() or '오라' in c or '함성' in c or '저주' in c or '무술' in c)
-            and not c.startswith('모든기술')
+        if skill_pick is None and not any(ex in c_nonum for ex in excl) and (
+            ('기술' in c_nonum or 'skill' in label.casefold() or '오라' in c_nonum or '함성' in c_nonum or '저주' in c_nonum or '무술' in c_nonum)
+            and not c_nonum.startswith('모든기술')
         ):
-            blob = c
+            blob = c_nonum
             for pid, short_lbl, needles in SKILL_TREE_PROP_RULES:
                 if any(n in blob for n in needles):
                     skill_pick = (pid, int(val), short_lbl)
                     break
             if skill_pick is None and raw_c:
+                raw_nonum = re.sub(r'[+\-−]?\d+', '', raw_c)
                 for pid, short_lbl, needles in SKILL_TREE_PROP_RULES:
-                    if any(n in raw_c for n in needles):
+                    if any(n in raw_nonum for n in needles):
                         skill_pick = (pid, int(val), short_lbl)
                         break
         k = option_key(label)

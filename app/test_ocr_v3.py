@@ -763,6 +763,211 @@ class OcrV3RegressionTests(unittest.TestCase):
             finally:
                 w.close()
 
+        # V15 affix capacity summary: Rare equip=6, Rare jewel=4, Generic jewel=2/4, Magic/Charm=2 (with compound note), Crafted=fixed 3~4 + 4
+        self.assertIn('최대 6접사', appraise_item(en_circ).slot_label)
+        self.assertTrue(any(tag == '접사 수' and '최대 6접사' in txt for tag, txt in appraise_item(en_circ).reasons))
+        rare_j = Item(ko='피의 주얼', kind='rare', base='주얼 / Jewel',
+                      options=[['타격 회복 속도', '7', '%'], ['힘', '9', ''], ['민첩', '9', ''], ['화염 저항', '30', '%']])
+        self.assertIn('최대 4접사', appraise_item(rare_j).slot_label)
+        generic_j = Item(ko='주얼', kind='jewel',
+                         options=[['타격 회복 속도', '7', '%'], ['힘', '9', ''], ['민첩', '9', ''], ['화염 저항', '30', '%']])
+        self.assertIn('매직 2 / 레어 4접사', appraise_item(generic_j).slot_label)
+        self.assertIn('최대 2접사', appraise_item(sc_3_20_3).slot_label)
+        self.assertTrue(any('복합 접사 포함' in txt for _, txt in appraise_item(sc_3_20_3).reasons))
+        self.assertIn('고정 3~4 + 랜덤 최대 4접사', appraise_item(blood_gloves).slot_label)
+
+        # V15 Korean D2 community slang aliases & manual name search without screenshot
+        for slang, expected_ko, expected_en, expected_kind in (
+            ('구탄', '거인의 복수', "Titan's Revenge", 'unique'),
+            ('신탄', '천둥일격', 'Thunderstroke', 'unique'),
+            ('구라세', '라이트세이버', 'Lightsabre', 'unique'),
+            ('신라세', '푸른 서슬', 'Azurewrath', 'unique'),
+            ('구교복', '독사마술사의 가죽', 'Skin of the Vipermagi', 'unique'),
+            ('신교복', '오르무스의 장포', "Ormus' Robes", 'unique'),
+            ('뱀파장', '드라쿨의 손아귀', "Dracul's Grasp", 'unique'),
+            ('오거장', '강철찢개', 'Steelrend', 'unique'),
+            ('발카링', '불카토스의 결혼반지', "Bul-Kathos' Wedding Band", 'unique'),
+            ('하이로드', '대군주의 진노', "Highlord's Wrath", 'unique'),
+            ('자카럼', '자카룸의 전령', 'Herald of Zakarum', 'unique'),
+            ('코아', '시대의 왕관', 'Crown of Ages', 'unique'),
+            ('사종', '사신의 종소리', "The Reaper's Toll", 'unique'),
+            ('명굴', '명예의 굴레', 'Chains of Honor', 'runeword'),
+            ('죽숨', '죽어가는 자의 숨결', 'Breath of the Dying', 'runeword'),
+            ('망명', '추방', 'Exile', 'runeword'),
+            ('마소', '마지막 소원', 'Last Wish', 'runeword'),
+            ('꺼불', '꺼져가는 불길', 'Flickering Flame', 'runeword'),
+            ('고무장갑', '안수', 'Laying of Hands', 'set'),
+            ('길리엄', '기욤의 얼굴', "Guillaume's Face", 'set'),
+            ('냉파참', '추위의 파열', 'Cold Rupture', 'unique'),
+        ):
+            hits, _ = self.d.find(slang)
+            self.assertEqual(len(hits), 1, f'slang={slang} hits={hits}')
+            self.assertEqual((hits[0][0], hits[0][1], hits[0][2]), (expected_kind, expected_ko, expected_en))
+
+        # Manual typing '구탄' then immediately calling search() maps it before querying,
+        # and switching to '신탄' clears stale base/options/filters (GPT V15 #2)
+        with TemporaryDirectory() as tmp:
+            w = Window(Store(tmp))
+            try:
+                w.set_item(Item(
+                    ko='거인의 복수', en="Titan's Revenge", kind='unique',
+                    base='세레모니얼 재벌린 / Ceremonial Javelin', ethereal=True, sockets=1,
+                    options=[['피해 증가', '190', '%']],
+                ))
+                w.filters = [('ed', 180.0, None)]
+                w.show_filters()
+                w.ko.setText('신탄')
+                captured = []
+                w.start_work = lambda fn, done, err: captured.append(w.read_item())
+                w.search()
+                self.assertEqual(len(captured), 1)
+                self.assertEqual((captured[0].ko, captured[0].en, captured[0].kind), ('천둥일격', 'Thunderstroke', 'unique'))
+                self.assertEqual(captured[0].base, '')
+                self.assertEqual(captured[0].options, [])
+                self.assertEqual(captured[0].sockets, 0)
+                self.assertFalse(captured[0].ethereal)
+                self.assertEqual(w.filters, [])
+                self.assertEqual(w.filter_list.count(), 0)
+            finally:
+                w.close()
+
+    def test_v15_gpt_audit_regressions(self):
+        from tempfile import TemporaryDirectory
+        from PySide6.QtWidgets import QApplication
+        from appraisal import appraise_item
+        from main import Window
+        from model import Item
+        from pricing import item_key_rolls, _item_option_map
+        from store import Store
+        import traderie as tr
+
+        # #1: Exact base-item names must NOT hijack as Unique aliases
+        for base_ko in ('메쉬 아머', '러셋 아머', '본위브 부츠', '샤크스킨 부츠', '메쉬 부츠', '그림 헬름', '데몬하이드 벨트', '스캐럽 부츠'):
+            parsed = self.d.parse(f'{base_ko}\n방어력: 210\n홈 있음 (3)')
+            self.assertNotEqual(parsed.kind, 'unique', f'{base_ko} hijacked as unique: {parsed}')
+            hits, _ = self.d.find(base_ko)
+            self.assertFalse(any(h[0] == 'unique' for h in hits), f'{base_ko} resolved to unique: {hits}')
+        # Disambiguated aliases still map cleanly
+        self.assertEqual(self.d.find('유닉메쉬')[0][0][2], 'Shaftstop')
+        self.assertEqual(self.d.find('유닉러셋')[0][0][2], "Skullder's Ire")
+
+        # #3: Korean/English skill tree lines with numeric bonus map to exact tree key & Traderie pid
+        pal_gc = Item(ko='거대 부적', kind='magic', base='거대 부적 / Grand Charm',
+                      options=[['전투 기술 +1 (성기사 전용)', '1', ''], ['생명력', '45', '']])
+        self.assertEqual(_item_option_map(pal_gc)[0].get('skill_pal_combat'), 1.0)
+        self.assertTrue(any(pid == 443 for pid, _, _ in tr.rare_auto_filters(pal_gc)))
+
+        # #4: Ormus' Robes distinct Fire/Cold/Lightning skill damage must NOT collapse to generic dmg
+        ormus = Item(
+            ko='오르무스의 장포', en="Ormus' Robes", kind='unique',
+            options=[
+                ['화염 기술 피해 +10%', '10', '%'],
+                ['냉기 기술 피해 +11%', '11', '%'],
+                ['번개 기술 피해 +15%', '15', '%'],
+            ],
+        )
+        ormus_rolls = {r.key: r.value for r in item_key_rolls(ormus)}
+        self.assertEqual(ormus_rolls.get('passive_fire_mastery'), 10.0)
+        self.assertEqual(ormus_rolls.get('passive_cold_mastery'), 11.0)
+        self.assertEqual(ormus_rolls.get('passive_ltng_mastery'), 15.0)
+
+        # #5: Eschuta's class_sor alias preserved & CTA preserves Battle Cry alongside Battle Orders/Command
+        eschuta = Item(
+            ko='에슈타의 성미', en="Eschuta's Temper", kind='unique',
+            options=[['원소술사 기술 +3', '3', ''], ['번개 기술 피해 +20%', '20', '%']],
+        )
+        eschuta_rolls = {r.key: r.value for r in item_key_rolls(eschuta)}
+        self.assertEqual(eschuta_rolls.get('class_skills_sor'), 3.0)
+        self.assertEqual(eschuta_rolls.get('passive_ltng_mastery'), 20.0)
+        cta = Item(
+            ko='소집', en='Call to Arms', kind='runeword',
+            options=[['전투 지시', '6', ''], ['전투 명령', '6', ''], ['전투의 함성', '4', '']],
+        )
+        cta_rolls = {r.key: r.value for r in item_key_rolls(cta)}
+        self.assertEqual(cta_rolls.get('oskill:Battle Orders'), 6.0)
+        self.assertEqual(cta_rolls.get('oskill:Battle Command'), 6.0)
+        self.assertEqual(cta_rolls.get('oskill:Battle Cry'), 4.0)
+
+        # #6: Clearing all option rows in GUI must NOT resurrect stale option_checks
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp:
+            w = Window(Store(tmp))
+            try:
+                w.set_item(Item(
+                    ko='슬픔', en='Grief', kind='runeword',
+                    options=[['공격 속도', '40', '%'], ['피해', '395', '']],
+                    option_checks={'ias': {'status': 'variable', 'value': 40, 'unit': '%'}},
+                ))
+                w.opt.setRowCount(0)
+                cleared = w.read_item()
+                self.assertEqual(cleared.options, [])
+                self.assertEqual(cleared.option_checks, {})
+                self.assertEqual(_item_option_map(cleared)[0], {})
+            finally:
+                w.close()
+
+        # #7: Regenerate Mana % must NOT overwrite +Mana flat roll
+        caster_ammy = self.d.parse('\n'.join([
+            'Doom Collar', 'Amulet', 'Required Level: 89',
+            '+2 to Sorceress Skill Levels', '+20% Faster Cast Rate',
+            '+110 to Mana', 'Regenerate Mana 10%',
+        ]))
+        opts_by_label = {k: v for k, v, _ in caster_ammy.options}
+        self.assertEqual(opts_by_label.get('마나'), '110')
+        self.assertEqual(opts_by_label.get('마나 재생'), '10')
+        self.assertEqual(_item_option_map(caster_ammy)[0].get('mana'), 110.0)
+
+        # #8: Rarity/craft/base/class-vs-tree max roll accuracy
+        # Magic Circlet max sockets = 2 (100%), Magic Amulet whole-class skills = +2, Caster Amulet mana max = 110, Magic Jewel max_dmg = 30
+        mag_circ = Item(ko='매직 서클릿', kind='magic', base='서클릿 / Circlet', sockets=2,
+                        options=[['시전 속도', '20', '%'], ['홈 있음', '2', '']])
+        ap_mc = appraise_item(mag_circ)
+        sock_stat = next(s for s in ap_mc.stats if s.key == 'sockets')
+        self.assertIn('2', sock_stat.range_text)
+        self.assertEqual(sock_stat.pct, 100)
+
+        mag_ammy = Item(ko='아마존 목걸이', kind='magic', base='목걸이 / Amulet',
+                        options=[['아마존 기술 +2', '2', ''], ['매찬', '50', '%']])
+        ap_ma = appraise_item(mag_ammy)
+        sk_stat = next(s for s in ap_ma.stats if s.key.startswith('class_skills'))
+        mf_stat = next(s for s in ap_ma.stats if s.key == 'mf')
+        self.assertIn('~2', sk_stat.range_text)
+        self.assertEqual(sk_stat.pct, 100)
+        self.assertIn('50', mf_stat.range_text)
+        self.assertEqual(mf_stat.pct, 100)
+
+        caster_ammy_item = Item(
+            ko='캐스터 목걸이', kind='crafted', base='목걸이 / Amulet',
+            options=[['원소술사 기술 +2', '2', ''], ['시전 속도', '20', '%'], ['마나', '110', ''], ['마나 재생', '10', '%']],
+        )
+        ap_ca = appraise_item(caster_ammy_item)
+        mana_stat = next(s for s in ap_ca.stats if s.key == 'mana')
+        self.assertIn('110', mana_stat.range_text)
+        self.assertEqual(mana_stat.pct, 100)
+
+        mag_jewel = Item(ko='매직 주얼', kind='magic', base='주얼 / Jewel',
+                         options=[['최대 피해', '30', '']])
+        ap_mj = appraise_item(mag_jewel)
+        md_stat = next(s for s in ap_mj.stats if s.key == 'max_dmg')
+        self.assertIn('30', md_stat.range_text)
+        self.assertEqual(md_stat.pct, 100)
+
+        # #9: Magic Jewel with 'of Fervor' and kind='other' must NEVER be misclassified as crafted
+        fervor_j = Item(ko='Bright Jewel of Fervor', en='Bright Jewel of Fervor', kind='other', base='주얼 / Jewel',
+                        options=[['공격 속도', '15', '%'], ['명중률', '100', '']])
+        self.assertNotIn('크래프트', appraise_item(fervor_j).slot_label)
+
+        # #10: English non-affix headers excluded from observed affix count
+        en_ring = Item(ko='Rare Ring', kind='rare', base='반지 / Ring',
+                       options=[['Required Level', '66', ''], ['Required Strength', '0', ''], ['시전 속도', '10', '%'], ['힘', '20', '']],
+                       raw='\n'.join(['Chaos Band', 'Ring', 'Required Level: 66', 'Required Strength: 0', '+10% Faster Cast Rate', '+20 to Strength']))
+        self.assertTrue(any('현재 2줄 인식' in txt for tag, txt in appraise_item(en_ring).reasons if tag == '접사 수'))
+
+        # #11: Defense affix retained on charms (e.g. +30 Defense / +20 Life SC)
+        def_sc = Item(ko='작은 부적', kind='magic', base='작은 부적 / Small Charm',
+                      options=[['방어력', '30', ''], ['생명력', '20', '']])
+        self.assertTrue(any('현재 2줄 인식' in txt for tag, txt in appraise_item(def_sc).reasons if tag == '접사 수'))
+
 
 if __name__ == '__main__':
     unittest.main()
