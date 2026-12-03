@@ -38,14 +38,14 @@ pub const SKILL_TREE_RULES: &[(&str, &str, &[&str])] = &[
 ];
 
 pub const CLASS_SKILL_RULES: &[(&str, &str, &[&str])] = &[
-    ("class_skills_warlock", "악마술사 스킬", &["악마술사", "warlock"]),
+    ("class_skills_warlock", "악마술사 스킬", &["악마술사", "악마손사", "악마술", "warlock"]),
     ("class_skills_sor", "원소술사 스킬", &["원소술사", "소서리스", "sorceress"]),
     ("class_skills_pal", "성기사 스킬", &["성기사", "팔라딘", "paladin"]),
     ("class_skills_nec", "강령술사 스킬", &["강령술사", "네크로맨서", "necromancer"]),
     ("class_skills_dru", "드루이드 스킬", &["드루이드", "druid"]),
     ("class_skills_bar", "야만용사 스킬", &["야만용사", "바바리안", "barbarian"]),
     ("class_skills_asn", "암살자 스킬", &["암살자", "어쌔신", "assassin"]),
-    ("class_skills_ama", "아마존 스킬", &["아마존", "amazon"]),
+    ("class_skills_ama", "아마존 스킬", &["아마존", "마존", "amazon"]),
 ];
 
 const INDIVIDUAL_SKILL_EXCLUSIONS: &[&str] = &[
@@ -337,6 +337,7 @@ fn item_option_map_with_all(
             && (c.contains("전용")
                 || c.contains("레벨")
                 || c.ends_with("기술")
+                || STRIP_NUM_RE.replace_all(&c, "").ends_with("기술")
                 || label.contains("기술+")
                 || label.contains("기술 +")))
             || (low.contains("skill") && !low.contains("all skills") && !low.contains("skill damage"))

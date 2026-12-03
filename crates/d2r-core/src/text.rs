@@ -84,10 +84,10 @@ static RE_OPT_LEVEL_SD: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_OPT_REQ: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"필요\s*힘|필요\s*민첩|required strength|required dexterity|requirements").unwrap());
 static RE_OPT_LIFE_LEECH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"적중당\s*생명력(?:\s*\d+\s*%|.*훔침)|생명력\s*(?:\d+\s*%?\s*)?흡수|\blife\s+stolen\s+per\s+hit\b").unwrap()
+    Regex::new(r"(?:적?중당\s*)?생명력\s*\d+\s*%\s*훔침|적?중당\s*생명력\s*\d+\s*%|생명력\s*(?:\d+\s*%?\s*)?흡수|\blife\s+stolen\s+per\s+hit\b").unwrap()
 });
 static RE_OPT_MANA_LEECH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"적중당\s*마나(?:\s*\d+\s*%|.*훔침)|마나\s*(?:\d+\s*%?\s*)?흡수|\bmana\s+stolen\s+per\s+hit\b").unwrap()
+    Regex::new(r"(?:적?중당\s*)?마나\s*\d+\s*%\s*훔침|적?중당\s*마나\s*\d+\s*%|마나\s*(?:\d+\s*%?\s*)?흡수|\bmana\s+stolen\s+per\s+hit\b").unwrap()
 });
 static RE_OPT_HP_REGEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"생명력\s*회복|\breplenish\s+life\b").unwrap()

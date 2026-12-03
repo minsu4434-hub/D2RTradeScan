@@ -4,7 +4,8 @@
 use crate::ppocr::{OcrError, OcrLine, PaddleOcrV5};
 use crate::preprocess::{
     autocontrast_luma, box_blur_luma, crop_rgb, expand_border_luma, invert_luma, luma_to_rgb,
-    max_rgb_channel, ocr_variants, resize_luma, sample_region_tone, threshold_luma,
+    max_rgb_channel, ocr_variants, resize_luma, sample_region_tone, suppress_dark_tooltip_bg,
+    threshold_luma,
 };
 use d2r_core::game_data::{GameData, Identity};
 use d2r_core::model::{Dictionary, Item, header_candidates, parse_option, title_body};
@@ -56,11 +57,11 @@ static RUNE_CTX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"삽입\s*가
 
 const PERCENT_KEYS: &[&str] = &[
     "ed", "edef", "ias", "fcr", "mf", "gf", "fhr", "frw", "cold_res", "fire_res", "light_res",
-    "poison_res",
+    "poison_res", "mana_regen", "lifedrainmindam", "manadrainmindam", "dr",
 ];
 const FLAT_KEYS: &[&str] = &[
     "def", "level", "durability", "sockets", "life", "mana", "dex", "str", "vit", "energy",
-    "skills", "@res", "ar",
+    "skills", "@res", "ar", "flat_dr", "magic_damage_reduction", "hpregen",
 ];
 const RUNE_ORDER: &[&str] = &[
     "엘", "엘드", "티르", "네프", "에드", "아이드", "탈", "랄", "오르트", "주울", "앰",
@@ -184,15 +185,48 @@ fn line_views(
     x_span: (u32, u32),
 ) -> Vec<RgbImage> {
     let crop = crop_rgb(image, x_span.0, y0, x_span.1, y1);
-    let (w, h) = (crop.width() as f64, crop.height() as f64);
-    let scale = 4.0f64
-        .min(limit as f64 / (w + 12.0).max(h + 12.0))
-        .min(1.0f64.max(47.0 / (h - 5.0).max(1.0)));
-    let nw = (w * scale).round_ties_even().max(1.0) as u32;
-    let nh = (h * scale).round_ties_even().max(1.0) as u32;
-    let pad = ((4.0 * scale).round_ties_even() as u32).max(3);
     let bright = max_rgb_channel(&crop);
-    let gray = autocontrast_luma(&bright, 0.4);
+    let clean = suppress_dark_tooltip_bg(&bright);
+    let gray = clean.unwrap_or_else(|| autocontrast_luma(&bright, 0.4));
+    // Tighten horizontal bounds to non-empty bright text columns so short centered lines ("힘 +29")
+    // aren't drowned by wide empty margins when sent straight to rec.onnx (`single = true`).
+    let gray = {
+        let (gw, gh) = (gray.width() as usize, gray.height() as usize);
+        let raw = gray.as_raw();
+        let mut x_lo = gw;
+        let mut x_hi = 0usize;
+        for x in 0..gw {
+            let mut col_max = 0u8;
+            for y in 0..gh {
+                col_max = col_max.max(raw[y * gw + x]);
+            }
+            if col_max >= 55 {
+                x_lo = x_lo.min(x);
+                x_hi = x_hi.max(x);
+            }
+        }
+        if x_lo < x_hi && (x_hi - x_lo + 1) >= 8 && (x_hi - x_lo + 1) < gw.saturating_sub(16) {
+            let pad_c = (gh / 2).max(6);
+            let cx0 = x_lo.saturating_sub(pad_c);
+            let cx1 = (x_hi + 1 + pad_c).min(gw);
+            let tw = cx1 - cx0;
+            let mut trimmed = Vec::with_capacity(tw * gh);
+            for y in 0..gh {
+                let s = y * gw + cx0;
+                trimmed.extend_from_slice(&raw[s..s + tw]);
+            }
+            image::GrayImage::from_raw(tw as u32, gh as u32, trimmed).unwrap_or(gray)
+        } else {
+            gray
+        }
+    };
+    let (tw, th) = (gray.width() as f64, gray.height() as f64);
+    let scale = 4.0f64
+        .min(limit as f64 / (tw + 12.0).max(th + 12.0))
+        .min(1.0f64.max(47.0 / (th - 5.0).max(1.0)));
+    let nw = (tw * scale).round_ties_even().max(1.0) as u32;
+    let nh = (th * scale).round_ties_even().max(1.0) as u32;
+    let pad = ((4.0 * scale).round_ties_even() as u32).max(3);
     let mut imgs = vec![invert_luma(&gray)];
     if header {
         imgs.push(invert_luma(&threshold_luma(&gray, 110)));
@@ -271,6 +305,11 @@ fn stat_reading(text: &str) -> Option<(String, String, String)> {
         "frw" => &["달리기걸기속도"],
         "ar" => &["명중", "명중를"],
         "sockets" => &["홈있음", "호이음"],
+        "lifedrainmindam" => &["적중당생명력훔침", "적중당생명력"],
+        "manadrainmindam" => &["적중당마나훔침", "적중당마나"],
+        "dr" => &["피해감소", "받는물리피해감소"],
+        "flat_dr" => &["피해감소", "물리피해감소"],
+        "magic_damage_reduction" => &["마법피해감소"],
         _ => &[],
     };
     for e in extras {
@@ -299,6 +338,46 @@ fn row_body(group: &[Reading], preferred: usize) -> Option<Reading> {
         }
     }
     if choices.is_empty() {
+        // Cross-variant fusion for short stats where one variant reads the label ("힘+2?")
+        // and another variant reads the clean signed number ("+29") on the exact same row.
+        let mut label_key: Option<(String, &Reading)> = None;
+        let mut pure_num: Option<(String, String)> = None;
+        for &r in &ordered {
+            let t = normalize_d2r_stat(&r.text).nfkc().collect::<String>();
+            let trimmed = t.trim();
+            if pure_num.is_none()
+                && trimmed.chars().all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '−' | '%' | ' '))
+                && trimmed.chars().any(|c| c.is_ascii_digit())
+            {
+                let unit = if trimmed.ends_with('%') { "%".to_string() } else { String::new() };
+                let num: String = trimmed.chars().filter(|c| c.is_ascii_digit() || matches!(c, '+' | '-')).collect();
+                if !num.is_empty() {
+                    pure_num = Some((num, unit));
+                }
+            } else if label_key.is_none() {
+                let letters: String = trimmed
+                    .chars()
+                    .filter(|c| !c.is_ascii_digit() && !matches!(c, '+' | '-' | '−' | '?' | '%' | ':' | '.' | '\'' | '"'))
+                    .collect();
+                let k = option_key(letters.trim());
+                if (FLAT_KEYS.contains(&k.as_str()) || PERCENT_KEYS.contains(&k.as_str()))
+                    && k != "level"
+                    && k != "durability"
+                {
+                    label_key = Some((k, r));
+                }
+            }
+        }
+        if let (Some((k, lr)), Some((num, unit))) = (label_key, pure_num) {
+            let is_pct = PERCENT_KEYS.contains(&k.as_str());
+            if (is_pct && unit == "%") || (!is_pct && unit.is_empty()) {
+                if let Some(disp) = d2r_core::text::option_display_label(&k) {
+                    let mut fused = lr.clone();
+                    fused.text = format!("{disp} {num}{unit}");
+                    return Some(fused);
+                }
+            }
+        }
         return old.cloned();
     }
     let mut ranking: Vec<((String, String, String), usize)> = choices

@@ -251,10 +251,11 @@ impl PaddleOcrV5 {
                     continue;
                 }
                 let d = 1.5 * area / perim;
+                let d_y = d.min(0.32 * bh);
                 let ux0 = (min_x as f64 - d) * (w as f64 / pw as f64);
-                let uy0 = (min_y as f64 - d) * (h as f64 / ph as f64);
+                let uy0 = (min_y as f64 - d_y) * (h as f64 / ph as f64);
                 let ux1 = (max_x as f64 + 1.0 + d) * (w as f64 / pw as f64);
-                let uy1 = (max_y as f64 + 1.0 + d) * (h as f64 / ph as f64);
+                let uy1 = (max_y as f64 + 1.0 + d_y) * (h as f64 / ph as f64);
                 let x0 = ux0.clamp(0.0, (w - 1) as f64);
                 let y0 = uy0.clamp(0.0, (h - 1) as f64);
                 let x1 = ux1.clamp(0.0, (w - 1) as f64);

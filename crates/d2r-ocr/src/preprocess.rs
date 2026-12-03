@@ -261,7 +261,50 @@ pub fn box_blur_luma(gray: &GrayImage, radius: u32) -> GrayImage {
     GrayImage::from_raw(w as u32, h as u32, out).unwrap()
 }
 
-/// Produce the exact 4 OCR variants from `paddle_pipeline.py:variants`.
+/// For dark semi-transparent D2R tooltips over bright stashes/gems/stack numbers,
+/// smoothly suppress dark background clutter (< floor) while preserving anti-aliased bright text.
+/// Returns `None` if the image does not look like a dark tooltip (e.g. bright/light screenshots).
+pub fn suppress_dark_tooltip_bg(bright: &GrayImage) -> Option<GrayImage> {
+    let raw = bright.as_raw();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut hist = [0u64; 256];
+    for &p in raw {
+        hist[p as usize] += 1;
+    }
+    let total = raw.len() as u64;
+    let percentile = |pct: f64| -> u8 {
+        let target = ((total as f64) * pct) as u64;
+        let mut acc = 0u64;
+        for (v, &c) in hist.iter().enumerate() {
+            acc += c;
+            if acc >= target {
+                return v as u8;
+            }
+        }
+        255
+    };
+    let med = percentile(0.50);
+    let p98 = percentile(0.98);
+    if med >= 90 || p98 < 150 {
+        return None;
+    }
+    // Background gems/stack-counts behind D2R's translucent tooltip sit below ~105;
+    // tooltip text strokes sit at 135..255. Stretch [floor..255] -> [0..255] gently so thin
+    // single-char strokes like "힘" stay crisp while background clutter fades to black.
+    let floor = (med as u16 + 62).clamp(88, 108) as f64;
+    let scale = 255.0 / (255.0 - floor).max(1.0);
+    let mut lut = [0u8; 256];
+    for i in 0..256 {
+        let v = (((i as f64) - floor) * scale) as i32;
+        lut[i] = v.clamp(0, 255) as u8;
+    }
+    let out: Vec<u8> = raw.iter().map(|&p| lut[p as usize]).collect();
+    GrayImage::from_raw(bright.width(), bright.height(), out)
+}
+
+/// Produce 4 OCR variants optimized for D2R tooltips (including semi-transparent stash overlays).
 pub fn ocr_variants(original: &RgbImage, limit: u32) -> [RgbImage; 4] {
     let resize_with_cap = |img: &RgbImage, max_upscale: f64| -> RgbImage {
         let max_dim = img.width().max(img.height()).max(1) as f64;
@@ -287,9 +330,6 @@ pub fn ocr_variants(original: &RgbImage, limit: u32) -> [RgbImage; 4] {
     };
 
     let regular = resize_with_cap(original, if original.width() < 1000 { 2.0 } else { 1.0 });
-    let gray = grayscale_luma(&regular);
-    let v1 = luma_to_rgb(&autocontrast_luma(&gray, 1.0));
-
     let max_scale = if original.width() < 550 {
         3.0
     } else if original.width() < 1000 {
@@ -297,9 +337,22 @@ pub fn ocr_variants(original: &RgbImage, limit: u32) -> [RgbImage; 4] {
     } else {
         1.0
     };
-    let bright = resize_luma_cap(&max_rgb_channel(original), max_scale);
+    let bright_orig = max_rgb_channel(original);
+    let clean_fg = suppress_dark_tooltip_bg(&bright_orig).map(|fg| resize_luma_cap(&fg, max_scale));
+    let v1 = if let Some(ref scaled) = clean_fg {
+        luma_to_rgb(&invert_luma(scaled))
+    } else {
+        let gray = grayscale_luma(&regular);
+        luma_to_rgb(&autocontrast_luma(&gray, 1.0))
+    };
+
+    let bright = resize_luma_cap(&bright_orig, max_scale);
     let bright_ac = autocontrast_luma(&bright, 0.15);
-    let v2 = luma_to_rgb(&bright_ac);
+    let v2 = if let Some(ref scaled) = clean_fg {
+        luma_to_rgb(scaled)
+    } else {
+        luma_to_rgb(&bright_ac)
+    };
     let v3 = luma_to_rgb(&invert_luma(&bright_ac));
 
     [regular, v1, v2, v3]
