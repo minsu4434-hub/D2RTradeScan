@@ -228,7 +228,7 @@ impl PaddleOcrV5 {
 
                 let bw = (max_x - min_x + 1) as f64;
                 let bh = (max_y - min_y + 1) as f64;
-                if bw.min(bh) < 3.0 {
+                if bw.min(bh) < 2.0 {
                     continue;
                 }
                 // Mean probability inside bounding box (matching cv2.mean(prob[top:bottom, left:right]))
@@ -240,7 +240,7 @@ impl PaddleOcrV5 {
                 }
                 let box_mean = box_sum / (bw * bh);
                 let comp_mean = sum_prob / (count.max(1) as f64);
-                if box_mean.max(comp_mean) < 0.6 {
+                if box_mean.max(comp_mean) < 0.45 {
                     continue;
                 }
 
@@ -476,15 +476,17 @@ pub fn merge_row_boxes(
         let mut clusters: Vec<Vec<(f64, f64, f64, f64)>> = vec![vec![row[0]]];
         for b in row.into_iter().skip(1) {
             let prev = *clusters.last().unwrap().last().unwrap();
-            if b.0 - prev.2 <= 1.55 * rh {
+            if b.0 - prev.2 <= 2.1 * rh {
                 clusters.last_mut().unwrap().push(b);
             } else {
                 clusters.push(vec![b]);
             }
         }
         for (idx, cl) in clusters.iter().enumerate() {
-            let pad_x = 2.0f64.max(0.22 * rh);
-            let pad_y = 1.0f64.max(0.06 * rh);
+            // Generous horizontal padding so D2R cross-circle glyphs (요/이) and trailing +2/+3
+            // are never clipped at line boundaries, safely clamped by left_lim/right_lim.
+            let pad_x = 4.0f64.max(0.55 * rh);
+            let pad_y = 1.0f64.max(0.08 * rh);
             let left_lim = if idx > 0 {
                 (clusters[idx - 1].last().unwrap().2 + cl[0].0) / 2.0
             } else {

@@ -47,7 +47,7 @@ static SLOT_RULES: LazyLock<Vec<SlotRule>> = LazyLock::new(|| vec![
     slot_rule!("grand_charm", "거대 부적", &["거대부적", "그랜드참"], r"\bgrand\s+charm\b"),
     slot_rule!("jewel", "주얼", &["주얼", "쥬얼"], r"\bjewel\b"),
     slot_rule!("circlet", "써클릿류", &["써클릿", "코로니트", "티아라", "다이어뎀"], r"\b(?:circlet|coronet|tiara|diadem)\b"),
-    slot_rule!("amulet", "목걸이", &["목걸이", "아뮬렛"], r"\bamulet\b"),
+    slot_rule!("amulet", "목걸이", &["목걸이", "목걸", "아뮬렛"], r"\bamulet\b"),
     slot_rule!("ring", "반지", &["반지"], r"\bring\b"),
     slot_rule!("gloves", "장갑", &["장갑", "글러브", "건틀릿", "미트", "브레이서", "뱀브레이스"], r"\b(?:gloves|gauntlets|mitts|bracers|vambraces)\b"),
     slot_rule!("boots", "부츠", &["부츠", "그리브"], r"\b(?:boots|greaves)\b"),
@@ -324,6 +324,14 @@ pub fn detect_slot(item: &Item) -> (&'static str, &'static str) {
     let hit = match_slot_text(&combined);
     if !hit.0.is_empty() {
         return hit;
+    }
+    if !item.raw.is_empty() {
+        for line in item.raw.lines().take(3) {
+            let h = match_slot_text(line);
+            if !h.0.is_empty() {
+                return h;
+            }
+        }
     }
     ("", "")
 }
@@ -1286,6 +1294,12 @@ pub fn appraise_item(item: &Item, game: &GameData) -> Appraisal {
     let ias = get("ias");
     let fhr = get("fhr");
     let all_res = get("@res");
+    let min_4res = get("fire_res")
+        .min(get("cold_res"))
+        .min(get("light_res"))
+        .min(get("poison_res"));
+    // D2R splits "@res + single_res" (e.g. 20@ + 16 PR) into 4 individual resistance lines (20/20/20/36).
+    let eff_all_res = all_res.max(min_4res);
     let tri_res = tri_res_sum(&vals);
     let max_single_res = get("fire_res")
         .max(get("cold_res"))
@@ -1470,11 +1484,22 @@ pub fn appraise_item(item: &Item, game: &GameData) -> Appraisal {
                     "캐스터 목걸이 핵심 옵션".to_string(),
                 ));
             }
-            let bonus_n = (all_res >= 14.0) as i32
+            let bonus_n = (eff_all_res >= 14.0) as i32
                 + (str_v >= 18.0 || dex_v >= 15.0) as i32
                 + (life >= 35.0) as i32
                 + (mana >= 50.0) as i32
-                + (ll >= 4.0 && ml >= 4.0) as i32;
+                + (ll >= 4.0 && ml >= 4.0) as i32
+                + ((ll >= 5.0 || ml >= 5.0) && !(ll >= 4.0 && ml >= 4.0)) as i32
+                + (gf >= 30.0 || mf >= 15.0) as i32;
+            if eff_all_res >= 14.0 && all_res < 14.0 {
+                reasons.push(("가산점".to_string(), format!("실효 모든 저항 +{} (4저항 공통)", fmt_g(eff_all_res))));
+            }
+            if str_v >= 18.0 || dex_v >= 15.0 {
+                reasons.push(("가산점".to_string(), format!("고스탯 (힘 +{} / 민첩 +{})", fmt_g(str_v), fmt_g(dex_v))));
+            }
+            if ll >= 5.0 || ml >= 5.0 {
+                reasons.push(("가산점".to_string(), format!("흡수 (라흡 {}% / 마흡 {}%)", fmt_g(ll), fmt_g(ml))));
+            }
             if (sk >= 2.0 && (fcr >= 17.0 || (fcr >= 10.0 && bonus_n >= 2)))
                 || (item.kind == "magic" && sk >= 3.0 && (fcr >= 10.0 || life >= 85.0))
             {
@@ -1501,45 +1526,65 @@ pub fn appraise_item(item: &Item, game: &GameData) -> Appraisal {
                 pts += 1.0;
                 reasons.push(("충족".to_string(), "10패캐 (1포인트 · 캐스터링 핵심)".to_string()));
             }
-            if str_v >= 14.0 {
-                pts += if str_v >= 17.0 { 1.0 } else { 0.5 };
-                reasons.push(("가산점".to_string(), format!("힘 +{}", fmt_g(str_v))));
+            if str_v >= 10.0 {
+                pts += if str_v >= 16.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("힘 +{} (최대 20)", fmt_g(str_v))));
             }
-            if dex_v >= 10.0 {
+            if dex_v >= 8.0 {
                 pts += if dex_v >= 12.0 { 1.0 } else { 0.5 };
-                reasons.push(("가산점".to_string(), format!("민첩 +{}", fmt_g(dex_v))));
+                reasons.push(("가산점".to_string(), format!("민첩 +{} (최대 15)", fmt_g(dex_v))));
             }
-            if life >= 28.0 {
-                pts += if life >= 33.0 { 1.0 } else { 0.5 };
-                reasons.push(("가산점".to_string(), format!("생명력 +{}", fmt_g(life))));
+            if life >= 20.0 {
+                pts += if life >= 30.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("생명력 +{} (최대 40)", fmt_g(life))));
             }
-            if mana >= 60.0 {
-                pts += if mana >= 70.0 { 1.0 } else { 0.5 };
-                reasons.push(("가산점".to_string(), format!("마나 +{}", fmt_g(mana))));
+            if mana >= 40.0 {
+                pts += if mana >= 65.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("마나 +{} (최대 90)", fmt_g(mana))));
             }
-            if all_res >= 8.0 {
-                pts += if all_res >= 9.0 { 1.0 } else { 0.5 };
-                reasons.push(("가산점".to_string(), format!("모든 저항 +{} (최대 11)", fmt_g(all_res))));
+            let split_all_res = all_res < 6.0 && min_4res >= 6.0;
+            if eff_all_res >= 6.0 {
+                pts += if eff_all_res >= 9.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("모든 저항 +{} (최대 11)", fmt_g(eff_all_res))));
             }
+            let base_res_deduct = if split_all_res { min_4res } else { 0.0 };
             for (rk, rlbl) in [("fire_res", "화저"), ("cold_res", "냉저"), ("light_res", "번저")] {
-                let rv = get(rk);
-                if rv >= 20.0 {
+                let rv = (get(rk) - base_res_deduct).max(0.0);
+                if rv >= 15.0 {
                     pts += if rv >= 24.0 { 1.0 } else { 0.5 };
-                    reasons.push(("가산점".to_string(), format!("{rlbl} +{}% (최대 30%)", fmt_g(rv))));
+                    reasons.push(("가산점".to_string(), format!("{rlbl} +{}% (최대 30%)", fmt_g(get(rk)))));
                 }
             }
-            if ar >= 85.0 {
-                pts += if ar >= 100.0 { 1.0 } else { 0.5 };
+            let pr_eff = (get("poison_res") - base_res_deduct).max(0.0);
+            if pr_eff >= 25.0 {
+                pts += 0.5;
+                reasons.push(("가산점".to_string(), format!("독저 +{}% (최대 30%)", fmt_g(get("poison_res")))));
+            }
+            if ar >= 60.0 {
+                pts += if ar >= 95.0 { 1.0 } else { 0.5 };
                 reasons.push(("가산점".to_string(), format!("명중률 +{} (최대 120)", fmt_g(ar))));
             }
-            if ll >= 5.0 && ml >= 4.0 {
-                pts += 1.5;
+            if ll >= 4.0 && ml >= 3.0 {
+                pts += if ll >= 6.0 && ml >= 5.0 { 2.0 } else { 1.5 };
                 reasons.push(("충족".to_string(), format!("쌍흡(라흡 {}% + 마흡 {}%) 충족", fmt_g(ll), fmt_g(ml))));
-            } else if ll >= 6.0 || ml >= 5.0 {
-                pts += 0.5;
-                reasons.push(("정보".to_string(), format!("단일 흡수 (라흡 {}% / 마흡 {}%)", fmt_g(ll), fmt_g(ml))));
+            } else if ll >= 6.0 || ml >= 4.0 {
+                pts += if ll >= 8.0 || ml >= 6.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("단일 흡수 (라흡 {}% / 마흡 {}%)", fmt_g(ll), fmt_g(ml))));
             }
-            reasons.insert(0, ("포인트".to_string(), format!("유효옵 환산 약 {}포인트 (4pt+ 거래 / 5pt+ 최상급)", fmt_g(pts))));
+            if mf >= 15.0 {
+                pts += if mf >= 20.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("매찬 +{}%", fmt_g(mf))));
+            }
+            if gf >= 30.0 {
+                pts += 0.5;
+                reasons.push(("가산점".to_string(), format!("골찬 +{}% (삥밥용)", fmt_g(gf))));
+            }
+            let hpr = get("hpregen");
+            if hpr >= 7.0 {
+                pts += if hpr >= 9.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("생명력 회복 +{}", fmt_g(hpr))));
+            }
+            reasons.insert(0, ("포인트".to_string(), format!("유효옵 환산 약 {}포인트 (3.5pt+ 거래 / 4.5pt+ 최상급)", fmt_g(pts))));
             if pts >= 4.5 {
                 code = "jackpot";
                 summary = format!("{slot_label} — 약 {}포인트 고효율 반지 (거래 가치 높음)", fmt_g(pts));
@@ -1548,7 +1593,7 @@ pub fn appraise_item(item: &Item, game: &GameData) -> Appraisal {
                 summary = format!("{slot_label} — 약 {}포인트 중상급 반지 (거래 가능)", fmt_g(pts));
             } else if pts >= 2.0 {
                 code = "self_use";
-                summary = format!("{slot_label} — 약 {}포인트 (내수용 추천 · 4포인트 이상부터 고가 형성)", fmt_g(pts));
+                summary = format!("{slot_label} — 약 {}포인트 (내수용 추천 · 3.5포인트 이상부터 거래 형성)", fmt_g(pts));
                 warn = format!("유효옵 약 {}포인트 — 4~5포인트 상급 반지와 시세 차이 큼", fmt_g(pts));
             } else {
                 code = "charsi_hint";

@@ -285,3 +285,61 @@ fn damage_reduction_and_elemental_damage_never_become_flat_dmg() {
     assert_eq!(option_key("피해 +375"), "dmg");
     assert_eq!(parse_option("피해 +375"), Some(["피해".into(), "375".into(), "".into()]));
 }
+
+#[test]
+fn dcinside_rings_and_amulets_regression() {
+    let d = load_dict();
+
+    // #1: 10 FCR / 78 AR / 3% ML / 7% LL / 49 Mana / 8@ Dual-leech FCR Ring -> tradeable (~4pt), NOT charsi
+    let r1 = d.parse(
+        "피의 장인\n반지\n요구 레벨: 65\n시전 속도 +10%\n명중률 +78\n적중당 마나 3% 훔침\n적중당 생명력 7% 훔침\n마나 +49\n모든 저항 +8",
+        None,
+        None,
+    );
+    let (m1, _) = item_option_map(&r1);
+    assert_eq!(m1.get("manadrainmindam").copied(), Some(3.0));
+    assert_eq!(m1.get("lifedrainmindam").copied(), Some(7.0));
+    assert_eq!(m1.get("mana").copied(), Some(49.0), "mana +49 must NOT be overwritten by 3% mana leech");
+    let ap1 = appraise_item(&r1, &d.game);
+    assert_eq!(ap1.code, "tradeable", "Item #1 dual-leech FCR ring must be tradeable: {:?}", ap1);
+
+    // #2: 10 FCR / 12 Str / 12 Dex / 15 CR / 28 LR / 8 MF -> tradeable (~4pt)
+    let r2 = d.parse(
+        "타락의 고리\n반지\n구레벨:48\n시전 속도 +10%\n힘 +12\n민첩 +12\n냉기 저항 +15%\n번개 저항 +28%\n마법 아이템 발견 확률 8% 증가",
+        None,
+        None,
+    );
+    assert_eq!(r2.level, Some(48), "clipped 구레벨:48 must still parse level=48");
+    let ap2 = appraise_item(&r2, &d.game);
+    assert_eq!(ap2.code, "tradeable", "Item #2 24-stat FCR dual-res ring must be tradeable: {:?}", ap2);
+
+    // #3: Crafted +2 Ama / 18 FCR / 19 Mana / 5% Regen / 10@ / 33 GF -> jackpot
+    let r3 = d.parse(
+        "구울 목가리개\n목걸이\n구레벨:89\n아마존 기술 레벨 +2\n시전 속도 +18%\n마나 +19\n마나 재생 5%\n모든 저항 +10\n괴물에게서 얻는 금화 33% 증가",
+        None,
+        None,
+    );
+    let ap3 = appraise_item(&r3, &d.game);
+    assert_eq!(ap3.code, "jackpot", "Item #3 +2 Ama 18 FCR crafted amulet must be jackpot: {:?}", ap3);
+
+    // #4: 10 FCR / 6% ML (even if OCR clips 훔침) / 29 CR -> self_use (3pt), NOT charsi
+    let r4 = d.parse(
+        "큰까마귀의 고리\n반지\n구레벨:74\n시전 속도 +10%\n적중당 마나6%\n냉기 저항 +29%\n독 지속시간 25% 감소",
+        None,
+        None,
+    );
+    let (m4, _) = item_option_map(&r4);
+    assert_eq!(m4.get("manadrainmindam").copied(), Some(6.0));
+    let ap4 = appraise_item(&r4, &d.game);
+    assert_eq!(ap4.code, "self_use", "Item #4 10 FCR 6 ML 29 CR ring must be self_use: {:?}", ap4);
+
+    // #9: +2 Barb / 7% ML / 24 Str / 20/20/20/36 split All Res / MDR 3 (even if OCR clips 목걸이 -> 목걸) -> tradeable
+    let r9 = d.parse(
+        "피의 표적\n목걸\n구레벨:67\n야만용사 기술 레벨 +2\n적중당 마나 7% 훔침\n힘 +24\n냉기 저항 +20%\n번개 저항 +20%\n화염 저항 +20%\n독 저항 +36%\n마법 피해 3 감소",
+        None,
+        None,
+    );
+    assert!(r9.base.contains("목걸이"), "clipped 목걸 must resolve base to 목걸이 / Amulet, got '{}'", r9.base);
+    let ap9 = appraise_item(&r9, &d.game);
+    assert_eq!(ap9.code, "tradeable", "Item #9 +2 Barb 24 Str 20@ 7ML amulet must be tradeable: {:?}", ap9);
+}

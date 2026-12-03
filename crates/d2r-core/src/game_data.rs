@@ -186,6 +186,13 @@ impl GameData {
 
     pub fn base_code(&self, line: &str, fuzzy: bool) -> Option<String> {
         let key = header_token(line);
+        if key == "목걸" {
+            if let Some(codes) = self.base_index.get("목걸이") {
+                if codes.len() == 1 {
+                    return codes.iter().next().cloned();
+                }
+            }
+        }
         if let Some(codes) = self.base_index.get(&key) {
             if codes.len() == 1 {
                 return codes.iter().next().cloned();

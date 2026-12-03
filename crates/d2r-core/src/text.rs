@@ -45,6 +45,9 @@ pub const OPTIONS: &[(&str, &[&str])] = &[
     ("bonus_def", &["추가 방어력"]),
     ("flat_dr", &["물리 피해 감소 (수치)", "피해 감소 (수치)", "물리 피해 감소"]),
     ("magic_damage_reduction", &["마법 피해 감소", "magic damage reduced"]),
+    ("lifedrainmindam", &["생명력 흡수", "적중당 생명력 훔침", "life stolen"]),
+    ("manadrainmindam", &["마나 흡수", "적중당 마나 훔침", "mana stolen"]),
+    ("hpregen", &["생명력 회복", "replenish life"]),
     ("heal_kill", &["적 처치 시 생명력"]),
     ("mana_kill", &["적 처치 시 마나"]),
 ];
@@ -76,8 +79,19 @@ static RE_STAT_1D: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<
 static RE_STAT_D1: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<=\d)[|I](?=\d|\s*(?:%|$|증가|감소))").unwrap());
 static RE_STAT_K1: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<=[가-힣\s])[|I](?=-\d)").unwrap());
 
-static RE_OPT_LEVEL_SD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^착용\s*가능한\s*레(?:벨|를)\s*[:.·•]?\s*\d").unwrap());
+static RE_OPT_LEVEL_SD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:착용\s*가능한|요구|필요|구)\s*레(?:벨|를)\s*[:.·•]?\s*\d").unwrap()
+});
 static RE_OPT_REQ: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"필요\s*힘|필요\s*민첩|required strength|required dexterity|requirements").unwrap());
+static RE_OPT_LIFE_LEECH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"적중당\s*생명력(?:\s*\d+\s*%|.*훔침)|생명력\s*(?:\d+\s*%?\s*)?흡수|\blife\s+stolen\s+per\s+hit\b").unwrap()
+});
+static RE_OPT_MANA_LEECH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"적중당\s*마나(?:\s*\d+\s*%|.*훔침)|마나\s*(?:\d+\s*%?\s*)?흡수|\bmana\s+stolen\s+per\s+hit\b").unwrap()
+});
+static RE_OPT_HP_REGEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"생명력\s*회복|\breplenish\s+life\b").unwrap()
+});
 static RE_OPT_ELEM_FULL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:한손|양손|투척)피해|^(?:화염|냉기|번개|독|마법)피해(?:\d+.*추가|추가)?$|adds\d+.*(?:fire|cold|lightning|poison|magic)damage|poisondamageover")
         .unwrap()
@@ -190,6 +204,15 @@ pub fn option_key(name: &str) -> String {
     }
     if RE_OPT_REQ.is_match(&x) {
         return compact(&x);
+    }
+    if RE_OPT_LIFE_LEECH.is_match(&x) {
+        return "lifedrainmindam".to_string();
+    }
+    if RE_OPT_MANA_LEECH.is_match(&x) {
+        return "manadrainmindam".to_string();
+    }
+    if RE_OPT_HP_REGEN.is_match(&x) {
+        return "hpregen".to_string();
     }
     let c = compact(&x);
     if RE_OPT_MAGIC_DR.is_match(&x) {
