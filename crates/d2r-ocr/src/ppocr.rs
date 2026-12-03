@@ -148,6 +148,19 @@ impl PaddleOcrV5 {
     }
 
     pub fn detect(&self, rgb: &RgbImage) -> Result<Vec<(f64, f64, f64, f64)>> {
+        let raw_boxes = self.detect_raw_boxes(rgb)?;
+        Ok(merge_row_boxes(raw_boxes, rgb.width(), rgb.height()))
+    }
+
+    pub fn detect_with_splits(
+        &self,
+        rgb: &RgbImage,
+    ) -> Result<(Vec<(f64, f64, f64, f64)>, Vec<(f64, f64, f64, f64)>)> {
+        let raw_boxes = self.detect_raw_boxes(rgb)?;
+        Ok(merge_row_boxes_with_splits(raw_boxes, rgb.width(), rgb.height()))
+    }
+
+    fn detect_raw_boxes(&self, rgb: &RgbImage) -> Result<Vec<(f64, f64, f64, f64)>> {
         let (w, h) = (rgb.width(), rgb.height());
         let scale = 1.0f64.min(1280.0 / (h.max(w) as f64));
         let dh = (((h as f64) * scale / 32.0).round_ties_even() as i32 * 32).max(32) as u32;
@@ -270,7 +283,7 @@ impl PaddleOcrV5 {
             }
         }
 
-        Ok(merge_row_boxes(raw_boxes, w, h))
+        Ok(raw_boxes)
     }
 
     pub fn read_crops(&self, crops: &[RgbImage]) -> Result<Vec<(String, f32)>> {
@@ -382,6 +395,23 @@ impl PaddleOcrV5 {
         }
 
         let boxes = self.detect(rgb)?;
+        self.scan_boxes(rgb, boxes)
+    }
+
+    pub fn scan_with_top_splits(
+        &self,
+        rgb: &RgbImage,
+    ) -> Result<(Vec<OcrLine>, Vec<(f64, f64, f64, f64)>)> {
+        let (boxes, top_splits) = self.detect_with_splits(rgb)?;
+        let lines = self.scan_boxes(rgb, boxes)?;
+        Ok((lines, top_splits))
+    }
+
+    pub fn scan_boxes(
+        &self,
+        rgb: &RgbImage,
+        boxes: Vec<(f64, f64, f64, f64)>,
+    ) -> Result<Vec<OcrLine>> {
         if boxes.is_empty() {
             return Ok(Vec::new());
         }
@@ -417,14 +447,66 @@ impl PaddleOcrV5 {
     }
 }
 
-/// Exact port of `PaddleOCRv5.merge_row_quads`.
-pub fn merge_row_boxes(
-    mut boxes: Vec<(f64, f64, f64, f64)>,
+fn cluster_row_boxes(
+    row: &[(f64, f64, f64, f64)],
+    rh: f64,
+    gap_mult: f64,
+    pad_x_mult: f64,
+    pad_x_min: f64,
     img_w: u32,
     img_h: u32,
 ) -> Vec<(f64, f64, f64, f64)> {
+    let mut clusters: Vec<Vec<(f64, f64, f64, f64)>> = vec![vec![row[0]]];
+    for &b in row.iter().skip(1) {
+        let prev = *clusters.last().unwrap().last().unwrap();
+        if b.0 - prev.2 <= gap_mult * rh {
+            clusters.last_mut().unwrap().push(b);
+        } else {
+            clusters.push(vec![b]);
+        }
+    }
+    let mut out = Vec::with_capacity(clusters.len());
+    for (idx, cl) in clusters.iter().enumerate() {
+        let pad_x = pad_x_min.max(pad_x_mult * rh);
+        let pad_y = 1.0f64.max(0.08 * rh);
+        let left_lim = if idx > 0 {
+            (clusters[idx - 1].last().unwrap().2 + cl[0].0) / 2.0
+        } else {
+            0.0
+        };
+        let right_lim = if idx + 1 < clusters.len() {
+            (cl.last().unwrap().2 + clusters[idx + 1][0].0) / 2.0
+        } else {
+            (img_w.saturating_sub(1)) as f64
+        };
+        let x0 = left_lim.max(cl.iter().map(|b| b.0).fold(f64::INFINITY, f64::min) - pad_x);
+        let y0 = 0.0f64.max(cl.iter().map(|b| b.1).fold(f64::INFINITY, f64::min) - pad_y);
+        let x1 = right_lim.min(cl.iter().map(|b| b.2).fold(f64::NEG_INFINITY, f64::max) + pad_x);
+        let y1 = ((img_h.saturating_sub(1)) as f64)
+            .min(cl.iter().map(|b| b.3).fold(f64::NEG_INFINITY, f64::max) + pad_y);
+        out.push((x0, y0, x1, y1));
+    }
+    out
+}
+
+/// Exact port of `PaddleOCRv5.merge_row_quads`.
+pub fn merge_row_boxes(
+    boxes: Vec<(f64, f64, f64, f64)>,
+    img_w: u32,
+    img_h: u32,
+) -> Vec<(f64, f64, f64, f64)> {
+    merge_row_boxes_with_splits(boxes, img_w, img_h).0
+}
+
+/// Same as `merge_row_boxes`, plus optional tighter (`1.55×rh`) split sub-boxes for the top 4
+/// rows whenever a `2.1×rh` merge absorbed a wider horizontal gap (e.g. adjacent stash header).
+pub fn merge_row_boxes_with_splits(
+    mut boxes: Vec<(f64, f64, f64, f64)>,
+    img_w: u32,
+    img_h: u32,
+) -> (Vec<(f64, f64, f64, f64)>, Vec<(f64, f64, f64, f64)>) {
     if boxes.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     boxes.sort_by(|a, b| ((a.1 + a.3) / 2.0).total_cmp(&((b.1 + b.3) / 2.0)));
     let mut rows: Vec<Vec<(f64, f64, f64, f64)>> = Vec::new();
@@ -468,43 +550,41 @@ pub fn merge_row_boxes(
         }
     }
 
+    rows.sort_by(|a, b| {
+        let ya = a.iter().map(|x| (x.1 + x.3) / 2.0).sum::<f64>() / a.len().max(1) as f64;
+        let yb = b.iter().map(|x| (x.1 + x.3) / 2.0).sum::<f64>() / b.len().max(1) as f64;
+        ya.total_cmp(&yb)
+    });
+
     let mut merged: Vec<(f64, f64, f64, f64)> = Vec::new();
-    for mut row in rows {
+    let mut top_splits: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for (row_idx, mut row) in rows.into_iter().enumerate() {
         row.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut hs: Vec<f64> = row.iter().map(|b| (b.3 - b.1).max(1.0)).collect();
         hs.sort_by(f64::total_cmp);
         let rh = hs[hs.len() / 2];
-        let mut clusters: Vec<Vec<(f64, f64, f64, f64)>> = vec![vec![row[0]]];
-        for b in row.into_iter().skip(1) {
-            let prev = *clusters.last().unwrap().last().unwrap();
-            if b.0 - prev.2 <= 2.1 * rh {
-                clusters.last_mut().unwrap().push(b);
-            } else {
-                clusters.push(vec![b]);
+        // Generous horizontal padding so D2R cross-circle glyphs (요/이) and trailing +2/+3
+        // are never clipped at line boundaries, safely clamped by left_lim/right_lim.
+        let wide = cluster_row_boxes(&row, rh, 2.1, 0.55, 4.0, img_w, img_h);
+        if row_idx < 4 && row.len() >= 2 {
+            for &gm in &[1.55, 0.25] {
+                let tight = cluster_row_boxes(&row, rh, gm, 0.22, 2.0, img_w, img_h);
+                if tight.len() > wide.len() {
+                    for b in tight {
+                        let dup = top_splits.iter().any(|&e| {
+                            (e.0 - b.0).abs() < 2.0
+                                && (e.1 - b.1).abs() < 2.0
+                                && (e.2 - b.2).abs() < 2.0
+                                && (e.3 - b.3).abs() < 2.0
+                        });
+                        if !dup {
+                            top_splits.push(b);
+                        }
+                    }
+                }
             }
         }
-        for (idx, cl) in clusters.iter().enumerate() {
-            // Generous horizontal padding so D2R cross-circle glyphs (요/이) and trailing +2/+3
-            // are never clipped at line boundaries, safely clamped by left_lim/right_lim.
-            let pad_x = 4.0f64.max(0.55 * rh);
-            let pad_y = 1.0f64.max(0.08 * rh);
-            let left_lim = if idx > 0 {
-                (clusters[idx - 1].last().unwrap().2 + cl[0].0) / 2.0
-            } else {
-                0.0
-            };
-            let right_lim = if idx + 1 < clusters.len() {
-                (cl.last().unwrap().2 + clusters[idx + 1][0].0) / 2.0
-            } else {
-                (img_w.saturating_sub(1)) as f64
-            };
-            let x0 = left_lim.max(cl.iter().map(|b| b.0).fold(f64::INFINITY, f64::min) - pad_x);
-            let y0 = 0.0f64.max(cl.iter().map(|b| b.1).fold(f64::INFINITY, f64::min) - pad_y);
-            let x1 = right_lim.min(cl.iter().map(|b| b.2).fold(f64::NEG_INFINITY, f64::max) + pad_x);
-            let y1 = ((img_h.saturating_sub(1)) as f64)
-                .min(cl.iter().map(|b| b.3).fold(f64::NEG_INFINITY, f64::max) + pad_y);
-            merged.push((x0, y0, x1, y1));
-        }
+        merged.extend(wide);
     }
 
     merged.sort_by(|a, b| {
@@ -512,5 +592,5 @@ pub fn merge_row_boxes(
             .total_cmp(&((b.1 + b.3) / 2.0))
             .then_with(|| ((a.0 + a.2) / 2.0).total_cmp(&((b.0 + b.2) / 2.0)))
     });
-    merged
+    (merged, top_splits)
 }

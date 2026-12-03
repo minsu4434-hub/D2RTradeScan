@@ -2,8 +2,8 @@
 
 use crate::game_data::{GameData, OptionCheck, is_named_kind};
 use crate::text::{
-    NUM_RE, compact, difflib_ratio, fmt_g, has_hangul, normalize_d2r_stat, normalized,
-    option_display_label, option_key,
+    NUM_RE, compact, difflib_ratio, fmt_g, has_hangul, is_range_annotation, normalize_d2r_stat,
+    normalized, option_display_label, option_key, strip_title_badges,
 };
 use d2r_data::DataBundle;
 use fancy_regex::Regex as FancyRegex;
@@ -63,6 +63,7 @@ static LOW_OCR_CONF_RE: LazyLock<Regex> =
 static KEY_SLUG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\w]+").unwrap());
 
 pub fn header_candidates(line: &str) -> Vec<String> {
+    let badgeless = strip_title_badges(line);
     let nfkc: String = line.nfkc().collect();
     let translated: String = nfkc
         .chars()
@@ -77,12 +78,32 @@ pub fn header_candidates(line: &str) -> Vec<String> {
     let text = translated.trim();
     let text = PREFIX_TAG_RE.replace(text, "");
     let text = GEAR_HEADER_RE.replace(&text, "").into_owned();
-    let mut out = vec![text.clone()];
+    let mut out = Vec::new();
+    if !badgeless.is_empty() {
+        let bnfkc: String = badgeless.nfkc().collect();
+        let bclean = PREFIX_TAG_RE.replace(bnfkc.trim(), "");
+        let bclean = GEAR_HEADER_RE.replace(&bclean, "").trim().to_string();
+        if !bclean.is_empty() {
+            out.push(bclean);
+        }
+    }
+    if !text.is_empty() && !out.contains(&text) {
+        out.push(text.clone());
+    }
     if let Some(m) = FILTER_SUFFIX_RE.find(&text) {
-        out.push(text[..m.start()].trim().to_string());
+        let trimmed = text[..m.start()].trim().to_string();
+        if !trimmed.is_empty() && !out.contains(&trimmed) {
+            out.push(trimmed);
+        }
     }
     if RUNE_END_RE.is_match(&text) {
-        out.push(RUNE_LEAD_NUM_RE.replace(&text, "").into_owned());
+        let stripped = RUNE_LEAD_NUM_RE.replace(&text, "").into_owned();
+        if !stripped.is_empty() && !out.contains(&stripped) {
+            out.push(stripped);
+        }
+    }
+    if out.is_empty() {
+        out.push(text);
     }
     out
 }
@@ -93,6 +114,9 @@ pub fn title_body(line: &str) -> bool {
 }
 
 pub fn parse_option(text: &str) -> Option<[String; 3]> {
+    if is_range_annotation(text) {
+        return None;
+    }
     let mut text: String = normalize_d2r_stat(text).nfkc().collect::<String>().replace('−', "-");
     if PARSE_OPT_SKIP_RE.is_match(&text) {
         return None;
@@ -543,6 +567,9 @@ impl Dictionary {
         let gear_stats = GEAR_STATS_RE.is_match(raw);
         let mut hits: Vec<(usize, Vec<DictEntry>, &'static str)> = Vec::new();
         for (i, line) in headers.iter().take(10).enumerate() {
+            if is_range_annotation(line) {
+                continue;
+            }
             let (rows, quality) = lookup(line, false, None);
             if rows.is_empty() {
                 continue;
@@ -612,7 +639,15 @@ impl Dictionary {
             }
         }
         if hit.is_none() {
-            for (i, line) in headers.iter().take(4).enumerate() {
+            let mut non_annot = 0usize;
+            for (i, line) in headers.iter().take(8).enumerate() {
+                if is_range_annotation(line) {
+                    continue;
+                }
+                if non_annot >= 4 {
+                    break;
+                }
+                non_annot += 1;
                 let (rows, conf) = lookup(line, true, None);
                 let clen = compact(line).chars().count();
                 if !rows.is_empty()
@@ -710,7 +745,11 @@ impl Dictionary {
             result.confidence = conf;
             base_code = gb;
             if kind == "runeword" && gi + 1 < lines.len() {
-                base_code = self.game.base_code(&lines[gi + 1], false);
+                base_code = lines[gi + 1..]
+                    .iter()
+                    .take(4)
+                    .find(|l| !is_range_annotation(l))
+                    .and_then(|l| self.game.base_code(l, false));
             }
         } else if let Some((hi, rows, conf)) = hit {
             idx = hi as isize;
@@ -732,12 +771,21 @@ impl Dictionary {
             let found_idx = headers
                 .iter()
                 .enumerate()
-                .find(|(_, s)| !title_body(s) && parse_option(s).is_none() && s.chars().count() > 1)
+                .find(|(_, s)| {
+                    if is_range_annotation(s) || title_body(s) {
+                        return false;
+                    }
+                    let clean = strip_title_badges(s);
+                    let probe = if clean.is_empty() { s.as_str() } else { clean.as_str() };
+                    parse_option(probe).is_none() && probe.chars().count() > 1
+                })
                 .map(|(i, _)| i as isize)
                 .unwrap_or(if title_limit.is_some() { -1 } else { 0 });
             idx = found_idx;
             let name = if idx >= 0 && !title_body(&lines[idx as usize]) {
-                lines[idx as usize].clone()
+                let raw_name = &lines[idx as usize];
+                let clean = strip_title_badges(raw_name);
+                if clean.is_empty() { raw_name.clone() } else { clean }
             } else {
                 String::new()
             };
@@ -809,9 +857,14 @@ impl Dictionary {
             && idx >= 0
             && (idx as usize) + 1 < lines.len()
         {
-            let sub = &lines[(idx as usize) + 1];
-            if parse_option(sub).is_none() && !SUB_NON_BASE_RE.is_match(sub) {
-                result.base = sub.clone();
+            if let Some(sub) = lines[(idx as usize) + 1..]
+                .iter()
+                .take(4)
+                .find(|l| !is_range_annotation(l))
+            {
+                if parse_option(sub).is_none() && !SUB_NON_BASE_RE.is_match(sub) {
+                    result.base = sub.clone();
+                }
             }
         }
         result.ethereal = ETHEREAL_RE.is_match(raw);
@@ -823,7 +876,11 @@ impl Dictionary {
                 continue;
             }
             if let Some(ref bc) = base_code {
-                if idx >= 0 && i == (idx as usize) + 1 && self.game.base_code(s, false).as_deref() == Some(bc.as_str()) {
+                if idx >= 0
+                    && i > idx as usize
+                    && i <= (idx as usize) + 4
+                    && self.game.base_code(s, false).as_deref() == Some(bc.as_str())
+                {
                     continue;
                 }
             }

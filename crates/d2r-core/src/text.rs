@@ -112,6 +112,82 @@ static RE_OPT_DR: LazyLock<Regex> = LazyLock::new(|| {
 static RE_OPT_FLAT_DR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:물리\s*)?피해\s*\d+\s*감소|\bdamage\s+reduced\s+by\s+\d+\b").unwrap()
 });
+static RE_OPT_MF_COMPAT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:마?법아?이?템발견확[률를]\d+증가?|법아이템발견확[률를]\d+증가?)$").unwrap()
+});
+static RE_OPT_ALL_RES_COMPAT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^['’‘\x22·•*\s]*고든\s*저항\s*[+−-]?\s*\d+$").unwrap()
+});
+static RE_RANGE_TILDE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\d\s*%?\s*[~∼〜～]").unwrap()
+});
+static RE_RANGE_PCT_DASH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\d+\s*[-–−]\s*\d+\s*%").unwrap()
+});
+static RE_TITLE_BADGE_BRACKET_TAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\s*[\[{][^\]\[{}]*[\]}»]\s*[①②③④⑤⑥⑦⑧⑨⑩0-9a-zA-Z*★☆◆◇▶▷●◀•©®]*\s*$").unwrap()
+});
+static RE_TITLE_BADGE_BRACE_TAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\s*[*★☆◆◇•]*\s*(?:[\[{][^\]\[{}]*[»\]}]|\{[^{}]*)\s*$").unwrap()
+});
+static RE_TITLE_COLON_BADGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\s*:\s*\d{1,2}\s*[*★☆◆◇▶▷●◀•①②③④⑤⑥⑦⑧⑨⑩]*\s*$").unwrap()
+});
+static RE_TITLE_VER_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\['’‘\x22\s]*([^\[\]]+?)\]\s*v?\d+(?:\.\d+)*\s*$").unwrap()
+});
+
+/// Returns true if a line is a skin-injected roll-range annotation (e.g. `피해 +[350~400]%증가`,
+/// `시전속도 25~35%`, `마나 89~112/마흡 +3~8`, `냉피5-10%(or)냉깍5-10%`) rather than an actual item stat.
+/// Never matches genuine D2R flat damage ranges like `한손 피해: 31-35` or `화염 피해 5-30 추가`.
+pub fn is_range_annotation(text: &str) -> bool {
+    let clean = COLORS_RE.replace_all(text, "");
+    RE_RANGE_TILDE.is_match(&clean) || RE_RANGE_PCT_DASH.is_match(&clean)
+}
+
+/// Strip D2R skin ornaments, bracketed tags, colon-socket badges (`:5*`), and circled digits
+/// (`①..⑩`) from a title/subtitle line BEFORE NFKC turns `②`/`③` into `2`/`3`.
+pub fn strip_title_badges(line: &str) -> String {
+    let no_color = COLORS_RE.replace_all(line, "");
+    let mut s = no_color.trim().to_string();
+    if let Some(caps) = RE_TITLE_VER_SUFFIX.captures(&s) {
+        if let Some(inner) = caps.get(1) {
+            s = inner.as_str().trim().to_string();
+        }
+    }
+    let trim_edges = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\'' | '’' | '‘' | '"' | '`'
+                    | '*' | '★' | '☆' | '◆' | '◇' | '▶' | '▷' | '●' | '◀' | '•' | '·'
+                    | '↑' | '↓' | '|' | '$' | '«' | '»'
+                    | '①' | '②' | '③' | '④' | '⑤' | '⑥' | '⑦' | '⑧' | '⑨' | '⑩'
+            )
+    };
+    s = s.trim_matches(trim_edges).to_string();
+    // Unwrap a single outer bracket pair like `[영혼]` or `[슬픔]` (or leading orphan `[` in `[밀리터리픽[NO.6]`).
+    if s.starts_with('[') && s.ends_with(']') && s.matches('[').count() == 1 && s.matches(']').count() == 1 {
+        s = s[1..s.len() - 1].trim_matches(trim_edges).to_string();
+    }
+    for _ in 0..3 {
+        let next = RE_TITLE_BADGE_BRACKET_TAIL.replace(&s, "").into_owned();
+        let next = RE_TITLE_BADGE_BRACE_TAIL.replace(&next, "").into_owned();
+        let next = next.trim_matches(trim_edges).to_string();
+        if next == s || next.is_empty() {
+            break;
+        }
+        s = next;
+    }
+    if s.starts_with('[') && !s.contains(']') {
+        s = s[1..].trim_matches(trim_edges).to_string();
+    }
+    let no_colon = RE_TITLE_COLON_BADGE.replace(&s, "").trim_matches(trim_edges).to_string();
+    if !no_colon.is_empty() && has_hangul(&no_colon) {
+        s = no_colon;
+    }
+    s
+}
 
 pub static NUM_RE: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<![\d.,])([+\-−]?\s*\d+(?:[.,]\d+)?)\s*(%)?").unwrap());
 
@@ -215,6 +291,12 @@ pub fn option_key(name: &str) -> String {
         return "hpregen".to_string();
     }
     let c = compact(&x);
+    if RE_OPT_MF_COMPAT.is_match(&c) {
+        return "mf".to_string();
+    }
+    if RE_OPT_ALL_RES_COMPAT.is_match(&x) {
+        return "@res".to_string();
+    }
     if RE_OPT_MAGIC_DR.is_match(&x) {
         return "magic_damage_reduction".to_string();
     }

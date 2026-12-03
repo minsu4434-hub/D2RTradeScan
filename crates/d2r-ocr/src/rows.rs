@@ -10,7 +10,8 @@ use crate::preprocess::{
 use d2r_core::game_data::{GameData, Identity};
 use d2r_core::model::{Dictionary, Item, header_candidates, parse_option, title_body};
 use d2r_core::text::{
-    OPTIONS, compact, difflib_ratio, has_hangul, normalize_d2r_stat, option_key,
+    OPTIONS, compact, difflib_ratio, has_hangul, is_range_annotation, normalize_d2r_stat,
+    option_key, strip_title_badges,
 };
 use fancy_regex::Regex as FancyRegex;
 use image::RgbImage;
@@ -240,7 +241,9 @@ fn line_views(
 }
 
 fn clean_header(line: &str) -> String {
-    let nfkc: String = line.nfkc().collect();
+    let badgeless = strip_title_badges(line);
+    let src = if badgeless.is_empty() { line } else { badgeless.as_str() };
+    let nfkc: String = src.nfkc().collect();
     let stripped = CLEAN_HDR_ORNAMENT_RE.replace_all(&nfkc, "");
     let first = header_candidates(&stripped)
         .into_iter()
@@ -253,6 +256,9 @@ fn clean_header(line: &str) -> String {
 }
 
 fn is_boundary(text: &str) -> bool {
+    if is_range_annotation(text) {
+        return false;
+    }
     if title_body(text) {
         return true;
     }
@@ -298,7 +304,9 @@ fn stat_reading(text: &str) -> Option<(String, String, String)> {
         "mf" => &[
             "마법아이템발견확률증가", "매직아이템발견확률증가", "마법아템발견확률증가",
             "마법템발견확률증가", "마법아이템발견확를증가", "마법아템발견확를증가", "마법템발견확를증가",
+            "법아이템발견확률증", "법아이템발견확률증가", "법아이템발견확를증", "법아이템발견확를증가",
         ],
+        "@res" => &["고든저항"],
         "gf" => &["괴물에게서얻는금화증가"],
         "edef" => &["방어력증가", "방력증가", "방이력증가"],
         "ed" => &["피해증가"],
@@ -531,9 +539,9 @@ fn header_result(variants: &[Vec<Reading>], dictionary: &Dictionary) -> Option<H
         }
         let title_n = lines
             .iter()
-            .take(4)
+            .take(8)
             .position(|r| is_boundary(&r.text))
-            .unwrap_or_else(|| lines.len().min(4));
+            .unwrap_or_else(|| lines.len().min(8));
         if title_n == 0 {
             continue;
         }
@@ -563,12 +571,17 @@ fn header_result(variants: &[Vec<Reading>], dictionary: &Dictionary) -> Option<H
 
         for i in 0..title_n {
             let r = &lines[i];
+            if is_range_annotation(&r.text) {
+                continue;
+            }
             let text = &texts[i];
             let key = compact(text);
             if key.is_empty() || !has_hangul(text) {
                 continue;
             }
-            let sub = base_codes.get(i + 1).and_then(|o| o.as_ref());
+            let sub = (i + 1..title_n)
+                .find(|&j| !is_range_annotation(&lines[j].text))
+                .and_then(|j| base_codes.get(j).and_then(|o| o.as_ref()));
             let mut follow: Vec<String> = texts[i..].to_vec();
             let mut rank = 0.0f64;
 
@@ -919,6 +932,7 @@ fn to_readings(
 fn fuse(
     original: &RgbImage,
     passes: &[Vec<Reading>],
+    variant_splits: &[Option<(RgbImage, Vec<(f64, f64, f64, f64)>)>],
     baseline: &Item,
     preferred: usize,
     dictionary: &Dictionary,
@@ -1097,7 +1111,81 @@ fn fuse(
         }
     }
 
-    let title = header_result(&variants, dictionary);
+    let mut title = header_result(&variants, dictionary);
+    let uncertain_title = title.as_ref().is_none_or(|t| {
+        t.rank < 21.0
+            || t.item.kind == "other"
+            || (t.item.kind == "rare" && t.item.confidence != "높음")
+    });
+    if uncertain_title && shortlist_len > 0 && variant_splits.iter().any(|o| o.is_some()) {
+        let mut base_context: Vec<Reading> = Vec::new();
+        for g in &groups[..shortlist_len] {
+            if let Some(best) = g.iter().max_by_key(|r| {
+                (r.variant == preferred, compact(&r.text).chars().count())
+            }) {
+                base_context.push(best.clone());
+            }
+        }
+        let base_bottom: Vec<Reading> = groups[shortlist_len..(shortlist_len + 3).min(groups.len())]
+            .iter()
+            .filter_map(|g| row_body(g, preferred))
+            .collect();
+        let row_centers: Vec<f64> = groups[..shortlist_len]
+            .iter()
+            .map(|g| median_f64(g.iter().map(|r| r.center()).collect()))
+            .collect();
+
+        let mut split_variants: Vec<Vec<Reading>> = Vec::new();
+        let mut seen_splits: BTreeSet<(usize, String)> = BTreeSet::new();
+        for (vi, entry) in variant_splits.iter().enumerate() {
+            let Some((v_img, boxes)) = entry else {
+                continue;
+            };
+            let ocr_lines = backend.scan_boxes(v_img, boxes.clone())?;
+            let img_size = (v_img.width(), v_img.height());
+            let readings = to_readings(&ocr_lines, original, img_size, 100 + vi, true);
+            for r in readings {
+                let key = compact(&r.text);
+                if key.is_empty() || !has_hangul(&r.text) || is_range_annotation(&r.text) {
+                    continue;
+                }
+                let cy = r.center();
+                let Some((j, &rc)) = row_centers
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| ((*a - cy).abs()).total_cmp(&((*b - cy).abs())))
+                else {
+                    continue;
+                };
+                if (rc - cy).abs() > 0.85 * fh || j >= base_context.len() {
+                    continue;
+                }
+                if !seen_splits.insert((j, key)) {
+                    continue;
+                }
+                let mut v = Vec::with_capacity(base_context.len() + base_bottom.len());
+                v.extend(base_context[..j].iter().cloned());
+                v.push(r);
+                if j + 1 < base_context.len() {
+                    v.extend(base_context[j + 1..].iter().cloned());
+                }
+                v.extend(base_bottom.iter().cloned());
+                split_variants.push(v);
+            }
+        }
+        if !split_variants.is_empty() {
+            if let Some(st) = header_result(&split_variants, dictionary) {
+                if st.rank >= 18.0
+                    && st.item.kind != "other"
+                    && title
+                        .as_ref()
+                        .is_none_or(|t| st.rank > t.rank || t.item.kind == "other")
+                {
+                    title = Some(st);
+                }
+            }
+        }
+    }
     let primary = &passes[preferred];
     let first_boundary = primary
         .iter()
@@ -1151,14 +1239,15 @@ fn fuse(
     if raw_title.is_empty() {
         raw_title = prefix
             .iter()
+            .filter(|r| !title_body(&r.text) && !is_range_annotation(&r.text))
             .take(3)
-            .filter(|r| !title_body(&r.text))
             .map(|r| r.text.clone())
             .collect();
         let rt_set: BTreeSet<&str> = raw_title.iter().map(String::as_str).collect();
-        prefix.retain(|r| !rt_set.contains(r.text.as_str()) && !title_body(&r.text));
+        prefix.retain(|r| !rt_set.contains(r.text.as_str()) && !title_body(&r.text) && !is_range_annotation(&r.text));
         tones = chosen
             .iter()
+            .filter(|r| !is_range_annotation(&r.text))
             .take(4)
             .map(|r| (r.text.clone(), r.tone.clone()))
             .collect();
@@ -1212,9 +1301,10 @@ fn recognize_inner(
     let mut best: (f64, Item, usize) = (-1.0, dictionary.parse("", None, None), 0);
     let mut best_ko: (f64, Item, usize) = (-1.0, dictionary.parse("", None, None), 0);
     let mut passes: Vec<Vec<Reading>> = Vec::new();
+    let mut variant_splits: Vec<Option<(RgbImage, Vec<(f64, f64, f64, f64)>)>> = Vec::new();
 
     for (index, variant_img) in ocr_variants(original, limit).into_iter().enumerate() {
-        let lines = backend.scan(&variant_img, false)?;
+        let (lines, top_splits) = backend.scan_with_top_splits(&variant_img)?;
         let img_size = (variant_img.width(), variant_img.height());
         if index == 0 && allow_auto_roi {
             if let Some((x0, y0, x1, y1)) = detect_fullscreen_tooltip_box(original, &lines, img_size) {
@@ -1234,6 +1324,11 @@ fn recognize_inner(
         let (rank, parsed) = evaluate_lines(active_lines, original, img_size, dictionary);
         if use_rows {
             passes.push(to_readings(&ko_lines, original, img_size, index, true));
+            if top_splits.is_empty() {
+                variant_splits.push(None);
+            } else {
+                variant_splits.push(Some((variant_img, top_splits)));
+            }
             let (kr, kp) = if !has_en {
                 (rank, parsed.clone())
             } else {
@@ -1255,7 +1350,16 @@ fn recognize_inner(
         .max()
         .unwrap_or(0);
     if !passes.is_empty() && (!has_en || korean_evidence >= 3) {
-        last = fuse(original, &passes, &best_ko.1, best_ko.2, dictionary, backend, limit)?;
+        last = fuse(
+            original,
+            &passes,
+            &variant_splits,
+            &best_ko.1,
+            best_ko.2,
+            dictionary,
+            backend,
+            limit,
+        )?;
     }
 
     let info = if last.raw.trim().is_empty() {

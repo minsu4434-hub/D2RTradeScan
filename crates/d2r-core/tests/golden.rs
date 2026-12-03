@@ -343,3 +343,108 @@ fn dcinside_rings_and_amulets_regression() {
     let ap9 = appraise_item(&r9, &d.game);
     assert_eq!(ap9.code, "tradeable", "Item #9 +2 Barb 24 Str 20@ 7ML amulet must be tradeable: {:?}", ap9);
 }
+
+#[test]
+fn bench278_p1_skin_and_validation_regressions() {
+    use d2r_core::pricing::item_key_rolls;
+
+    let d = load_dict();
+
+    // 1. holdout/goongdam-888-027: match_stat must apply normalize_d2r_stat (|70% -> 170%) before NFKC
+    let halaberd = d.parse(
+        "할라버드의통치\n'컨커러크라운'\n방어력:432\n내구도:50/50\n필힘:174\n구레벨:77\n야만용사기술레벨+2\n타격회복속도+20%\n\"방어력+|70%증가\n생명력회복+23",
+        None,
+        None,
+    );
+    assert_eq!(halaberd.ko, "할라버드의 통치");
+    assert!(
+        halaberd.options.iter().any(|[l, v, u]| l == "방어력 증가" && v == "170" && u == "%"),
+        "Halaberd edef 170% lost: {:?}",
+        halaberd.options
+    );
+
+    // 2. user2/user-1 & user-2: literal-minus enemy poison res & no range-annotation price pollution
+    let grief_u2 = d.parse(
+        "[슬픔]\n공속30~40%\n피해340~400/적처생10~15\n콜로서스 블레이드[⑥]©RU\n'에드티르로말랄'\n한손피해:25-65\n요구레벨: 63\n공격 속도 +38%\n피해+379\n적의 독 저항-24%\n'적처치시생명력 ±12\n홈있음(5)",
+        None,
+        None,
+    );
+    assert_eq!(grief_u2.ko, "슬픔");
+    assert!(
+        grief_u2.options.iter().any(|[l, v, u]| l == "적의 독 저항" && v == "-24" && u == "%"),
+        "Grief -24% poison res missing: {:?}",
+        grief_u2.options
+    );
+    let grief_rolls = item_key_rolls(&grief_u2, &d.game);
+    assert!(
+        grief_rolls.iter().any(|r| r.key == "dmg" && (r.value - 379.0).abs() < 1e-6),
+        "Grief dmg must be 379 (not range note 340): {:?}",
+        grief_rolls
+    );
+
+    // 3. skin/web-005 & web-012 & blind/spirit-crystal: range annotations must NOT cause ambiguous drop or pricing pollution
+    let phoenix = d.parse(
+        "장착 시 [10~15] 레벨 속죄 오라 효과 적용\n피해 +[350~400]%증가\n원거리 공격방어력 +[350~400]\n화염 흡수+[15~21]\n불사조\n모너크 [EL.4]4\n방어력:148\n요구레벨:65\n장착 시15레벨 속죄 오라 효과 적용\n피해+400%증가\n적의 화염 저항-28%\n생명력+100\n홈있음(4)",
+        None,
+        None,
+    );
+    assert_eq!(phoenix.ko, "불사조");
+    assert!(
+        phoenix.options.iter().any(|[l, v, u]| l == "증가 피해" && v == "400" && u == "%"),
+        "Phoenix ED 400% lost: {:?}",
+        phoenix.options
+    );
+    assert!(
+        phoenix.options.iter().any(|[l, v, u]| l == "적의 화염 저항" && v == "-28" && u == "%"),
+        "Phoenix -28% fire res missing: {:?}",
+        phoenix.options
+    );
+
+    let spirit = d.parse(
+        "'[영혼]\n시전속도 25~35%\n마나 89~112/마흡 +3~8\n모너크*\n방어력:106\n요구 레벨: 54\n모든 기술 +2\n시전 속도 +34%\n마나 +103\n홈있음(4)",
+        None,
+        None,
+    );
+    assert_eq!(spirit.ko, "영혼");
+    assert!(
+        spirit.options.iter().any(|[l, v, u]| l == "시전 속도" && v == "34" && u == "%"),
+        "Spirit FCR 34% lost: {:?}",
+        spirit.options
+    );
+    let spirit_rolls = item_key_rolls(&spirit, &d.game);
+    assert!(
+        spirit_rolls.iter().any(|r| r.key == "mana" && (r.value - 103.0).abs() < 1e-6),
+        "Spirit mana must be 103 (not range note 89): {:?}",
+        spirit_rolls
+    );
+
+    // 4. Decorated titles: thresher:5*, volcanic-staff③, rare-leather②, web-009, web-011, watcher
+    let thresher = d.parse("쓰레셔:5*\n양손피해:12-141\n내구도:34/65\n요구레벨:53\n홈있음(4)", None, None);
+    assert_eq!(thresher.ko, "쓰레셔");
+    assert_eq!(thresher.kind, "base");
+
+    let staff = d.parse("화산의롱스태프③\n양손피해:2-8\n내구도:30/30\n요구레벨: 45\n화염 기술 +3(원소술사 전용)", None, None);
+    assert_eq!(staff.ko, "화산의 롱스태프");
+    assert_eq!(staff.kind, "magic");
+
+    let rare_leather = d.parse("질품의 껍질\n\"하드레더아머②\n방어력:28\n요구레벨:3\n방어력+12%증가\n생명력+1", None, None);
+    assert_eq!(rare_leather.ko, "질풍의 껍질");
+    assert_eq!(rare_leather.kind, "rare");
+
+    let crescent = d.parse("피해 +[180~22]%증가\n마범흡수+[9~]]]\n초승달\n[밀리터리픽[NO.6]\n'샤엘우움티르'\n한손피해:28-45\n피해+185%증가\n홈있음(3)", None, None);
+    assert_eq!(crescent.ko, "초승달");
+    assert!(crescent.options.iter().any(|[l, v, u]| l == "증가 피해" && v == "185" && u == "%"));
+
+    let protector = d.parse("냉피5-10%(or)냉깍5-10%\n경험치3-5%\n(금화25-50%|매찬15-35%)\n'보호자의 서리*{냉기»\n주얼\n요구레벨:75", None, None);
+    assert_eq!(protector.ko, "보호자의 서리");
+
+    // 5. Compat MF & All-Res labels: web-019, iv-5744-1492-001#c, iv-5744-1685-001
+    let mf1 = d.parse("'혼돈의 목 장식\n'목걸이\n요구레벨30\n힘+1\n모든저항+9\n·법 아이템 발견 확률 24% 증", None, None);
+    assert!(mf1.options.iter().any(|[l, v, u]| l == "매직 아이템 발견" && v == "24" && u == "%"), "{:?}", mf1.options);
+
+    let mf2 = d.parse("폭풍의짓밟기\n라트플레트부츠[N1I]\n요구레벨:37\n마법아템발견 확률17%증가", None, None);
+    assert!(mf2.options.iter().any(|[l, v, u]| l == "매직 아이템 발견" && v == "17" && u == "%"), "{:?}", mf2.options);
+
+    let res_jwl = d.parse("씁쓸한눈\n주얼*\n구레벨:42\n명중률+20\n고든저항+9", None, None);
+    assert!(res_jwl.options.iter().any(|[l, v, _]| l == "모든 저항" && v == "9"), "{:?}", res_jwl.options);
+}

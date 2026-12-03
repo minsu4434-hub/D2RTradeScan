@@ -1,6 +1,9 @@
 //! Offline game-table lookup and roll spec resolution (ports `game_data.py`).
 
-use crate::text::{closeness, difflib_ratio, has_hangul, jamo, token};
+use crate::text::{
+    closeness, difflib_ratio, has_hangul, is_range_annotation, jamo, normalize_d2r_stat,
+    strip_title_badges, token,
+};
 use d2r_data::{GameBaseEntry, GameDictionaryFile, GameModSpec};
 use fancy_regex::Regex as FancyRegex;
 use indexmap::{IndexMap, IndexSet};
@@ -32,7 +35,9 @@ static DIGITS_ZERO_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+|[Øø
 static ONLY_DIGITS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
 
 pub fn header_token(text: &str) -> String {
-    let head = OVERLAY_RE.splitn(text, 2).next().unwrap_or(text).trim();
+    let stripped = strip_title_badges(text);
+    let src = if stripped.is_empty() { text } else { stripped.as_str() };
+    let head = OVERLAY_RE.splitn(src, 2).next().unwrap_or(src).trim();
     token(head)
 }
 
@@ -60,6 +65,10 @@ impl Spec {
         if self.ko.contains("%%") { "%" } else { "" }
     }
 
+    pub fn is_literal_minus(&self) -> bool {
+        self.ko.contains("-%") || self.en.contains("-%")
+    }
+
     pub fn label(&self) -> String {
         match self.key.as_str() {
             "bonus_def" => "추가 방어력".to_string(),
@@ -69,7 +78,9 @@ impl Spec {
             _ => {
                 let no_pct = self.ko.replace("%%", "");
                 let stripped = PRINTF_RE.replace_all(&no_pct, "");
-                let trimmed = stripped.trim_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '(' | ')'));
+                let trimmed = stripped.trim_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, ':' | '(' | ')' | '-' | '+')
+                });
                 trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
             }
         }
@@ -349,7 +360,7 @@ impl GameData {
             return (corrections, checked);
         }
         for (index, line) in lines.iter().enumerate() {
-            if PLAYER_LEVEL_RE.is_match(line) {
+            if PLAYER_LEVEL_RE.is_match(line) || is_range_annotation(line) {
                 continue;
             }
             let Some((spec, observed)) = match_stat(line, &rule) else {
@@ -412,7 +423,10 @@ impl GameData {
             );
             corrections.insert(
                 index,
-                accepted_val.map(|v| (spec.key.clone(), v, spec.unit().to_string())),
+                accepted_val.map(|v| {
+                    let display_v = if spec.is_literal_minus() && v > 0 { -v } else { v };
+                    (spec.key.clone(), display_v, spec.unit().to_string())
+                }),
             );
         }
         (corrections, checked)
@@ -435,7 +449,10 @@ impl GameData {
                     let ok = match &types {
                         None => true,
                         Some(ts) => {
-                            let inc_ok = a.2.is_empty() || a.2.iter().any(|x| ts.contains(x.as_str()));
+                            let inc_ok = a.2.is_empty()
+                                || a.2
+                                    .iter()
+                                    .any(|x| ts.contains(x.as_str()) || (x == "staff" && ts.contains("staf")));
                             let exc_ok = !a.3.iter().any(|x| ts.contains(x.as_str()));
                             inc_ok && exc_ok
                         }
@@ -623,17 +640,32 @@ impl GameData {
         title_limit: Option<usize>,
     ) -> Option<(usize, String, String, String, Option<String>, String)> {
         let max_i = match title_limit {
-            None => 3.min(lines.len()),
-            Some(lim) => 3.min(lim).min(lines.len()),
+            None => 8.min(lines.len()),
+            Some(lim) => lim.min(lines.len()),
         };
+        let mut non_annot = 0usize;
         for i in 0..max_i {
             let line = &lines[i];
-            let tone = tones.and_then(|t| t.get(line)).map(String::as_str);
-            let sub = if i + 1 < lines.len() {
-                self.base_code(&lines[i + 1], false)
+            if is_range_annotation(line) {
+                continue;
+            }
+            if non_annot >= 3 {
+                break;
+            }
+            let pos = non_annot;
+            non_annot += 1;
+            let cleaned_line = strip_title_badges(line);
+            let title_text = if cleaned_line.is_empty() {
+                line.as_str()
             } else {
-                None
+                cleaned_line.as_str()
             };
+            let tone = tones.and_then(|t| t.get(line)).map(String::as_str);
+            let sub = lines[i + 1..]
+                .iter()
+                .take(4)
+                .find(|l| !is_range_annotation(l))
+                .and_then(|l| self.base_code(l, false));
             let key = header_token(line);
             if key.is_empty() {
                 continue;
@@ -663,14 +695,14 @@ impl GameData {
                 }
                 if pool.is_empty()
                     && exact.len() == 1
-                    && i <= 1
+                    && pos <= 1
                     && !matches!(tone, Some("yellow" | "orange" | "blue"))
                 {
                     pool = exact.iter().collect();
                 }
                 if pool.len() == 1 {
                     let ident = pool[0];
-                    if i > 0 && sub.is_none() && !tone.is_some_and(is_named_kind) {
+                    if pos > 0 && sub.is_none() && !tone.is_some_and(is_named_kind) {
                         continue;
                     }
                     return Some((
@@ -707,7 +739,7 @@ impl GameData {
                 }
             }
             if matches!(tone, Some("set" | "unique"))
-                && i == 0
+                && pos == 0
                 && key.chars().count() >= 4
                 && !self.names.contains_key(&key)
             {
@@ -745,9 +777,9 @@ impl GameData {
             });
             if let Some(ref rb) = rare_base {
                 if !matches!(tone, Some("set" | "unique" | "runeword" | "blue"))
-                    && (matches!(tone, Some("yellow" | "orange")) || i == 0)
+                    && (matches!(tone, Some("yellow" | "orange")) || pos == 0)
                 {
-                    if let Some(fixed) = self.rare_title(line, rb, true) {
+                    if let Some(fixed) = self.rare_title(title_text, rb, true) {
                         let base_kind = self
                             .all_bases
                             .get(rb)
@@ -772,12 +804,12 @@ impl GameData {
                     }
                 }
             }
-            if has_hangul(line)
+            if has_hangul(title_text)
                 && !matches!(tone, Some("yellow" | "orange" | "set" | "unique" | "runeword"))
             {
                 let allow_gear = matches!(tone, None | Some("blue") | Some(""));
                 for code in self.possible_magic_bases(&key, allow_gear) {
-                    if let Some(fixed) = self.magic_title(line, &code) {
+                    if let Some(fixed) = self.magic_title(title_text, &code) {
                         let b = &self.all_bases[&code];
                         let kind = if matches!(b.0.as_str(), "charm" | "jewel") {
                             b.0.as_str()
@@ -855,7 +887,12 @@ fn make_pattern(template: &str) -> (String, String) {
 }
 
 pub fn match_stat<'a>(line: &str, specs: &'a [Spec]) -> Option<(&'a Spec, Option<i32>)> {
-    let mut text: String = line.nfkc().collect::<String>().replace('−', "-").trim().to_string();
+    let mut text: String = normalize_d2r_stat(line)
+        .nfkc()
+        .collect::<String>()
+        .replace('−', "-")
+        .trim()
+        .to_string();
     let mut shape = token(&DIGITS_ZERO_RE.replace_all(&text, ""));
     if shape.is_empty() || !ALPHA_HANGUL_RE.is_match(&text) {
         return None;
