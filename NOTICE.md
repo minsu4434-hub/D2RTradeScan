@@ -1,9 +1,9 @@
-# Third-party notices — D2R Trade Scan PaddleOCR Offline
+# Third-party notices — D2R Trade Scan v2.0 (Rust Native Edition)
 
-OCR engine: PaddleOCR PP-OCRv5 Korean, ONNX Runtime CPU. No Windows OCR component is used or distributed.
+OCR engine: PaddleOCR PP-OCRv5 Korean running on ONNX Runtime (CPU). No Windows OCR component is used or distributed.
 
-- [PP-OCRv5 mobile detection](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx) and [PP-OCRv5 Korean mobile recognition](https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx): Apache-2.0; the original model files, metadata, model cards and license are in `app/models/ppocr`.
-- ONNX Runtime: MIT; see `onnxruntime/LICENSE` and `onnxruntime/ThirdPartyNotices.txt` in its original wheel. OpenCV: Apache-2.0 and other bundled notices in its wheel. FlatBuffers: Apache-2.0, `licenses/FlatBuffers-LICENSE.txt`. Remaining dependencies retain the notices in their original wheels.
-- PySide6-Essentials and shiboken6 6.12.1: LGPL-3.0, dynamically loaded and replaceable; see `licenses/Qt-LGPL-3.0.txt` and `licenses/Qt-GPL-3.0.txt`. The app is distributed as Python source and imposes no restriction on replacing or debugging the LGPL libraries. Version-matched [PySide/shiboken source](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/) and [Qt source archives](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/) include build materials and third-party notices.
-- Pillow (HPND) and typing-extensions (PSF-2.0) ship as unmodified wheels with original copyright and license terms under `*.dist-info/licenses`.
-- Game data attributions and terms: `app/GAME-DATA-NOTICE.md` and `app/LICENSE-d2data.txt`.
+- **PP-OCRv5 Mobile Detection & Korean Mobile Recognition ONNX**: Apache-2.0 — [PP-OCRv5_mobile_det_onnx](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx), [korean_PP-OCRv5_mobile_rec_onnx](https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx).
+- **ONNX Runtime** (`onnxruntime.dll`): MIT License — Microsoft Corporation.
+- **Tauri v2 & Rust Crates** (`tauri`, `ort`, `image`, `fast_image_resize`, `serde`, `chrono`, `regex`, `fancy-regex`, `indexmap`, `url`, `sha2`, `libloading`): MIT / Apache-2.0 dual-licensed open-source dependencies (see `Cargo.toml` and `Cargo.lock`).
+- **Windows Native System Components** (dynamically loaded from Windows OS, not bundled): `WebView2` runtime (with `WebView2Loader.dll`), `winhttp.dll` (TLS 1.3 HTTPS), and `winsqlite3.dll` (SQLite storage).
+- **Game Data Attributions and Terms**: see [licenses/GAME-DATA-NOTICE.md](licenses/GAME-DATA-NOTICE.md) and [licenses/LICENSE-d2data.txt](licenses/LICENSE-d2data.txt).

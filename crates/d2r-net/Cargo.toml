@@ -1,0 +1,20 @@
+[package]
+name = "d2r-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+d2r-data = { path = "../d2r-data" }
+d2r-core = { path = "../d2r-core" }
+d2r-store = { path = "../d2r-store" }
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+regex.workspace = true
+fancy-regex.workspace = true
+thiserror.workspace = true
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+url = "2"
+libloading = "0.9"

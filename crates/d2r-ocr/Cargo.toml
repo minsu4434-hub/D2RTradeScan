@@ -1,0 +1,19 @@
+[package]
+name = "d2r-ocr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+d2r-data = { path = "../d2r-data" }
+d2r-core = { path = "../d2r-core" }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
+fast_image_resize = "6"
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+regex.workspace = true
+fancy-regex.workspace = true
+unicode-normalization.workspace = true
+thiserror.workspace = true

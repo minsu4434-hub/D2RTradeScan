@@ -1,0 +1,47 @@
+{"exact": "높음", "hits": [["unique", "거인의 복수", "Titan's Revenge", ["구탄", "타이탄", "구타이탄", "타이탄의 복수"], ""]], "query": "구탄"}
+{"exact": "높음", "hits": [["unique", "천둥일격", "Thunderstroke", ["신탄", "신타이탄", "썬더스트로크", "선더스트로크"], ""]], "query": "신탄"}
+{"exact": "높음", "hits": [["unique", "라이트세이버", "Lightsabre", ["구라세", "광선검"], ""]], "query": "구라세"}
+{"exact": "높음", "hits": [["unique", "푸른 서슬", "Azurewrath", ["신라세", "신라이트세이버", "아즈워스"], ""]], "query": "신라세"}
+{"exact": "높음", "hits": [["unique", "독사마술사의 가죽", "Skin of the Vipermagi", ["구교복", "소서구교복", "소서교복", "구소서교복"], ""]], "query": "구교복"}
+{"exact": "높음", "hits": [["unique", "오르무스의 장포", "Ormus' Robes", ["신교복", "소서신교복", "오르무스"], ""]], "query": "신교복"}
+{"exact": "높음", "hits": [["unique", "드라쿨의 손아귀", "Dracul's Grasp", ["뱀파장", "드라큘장", "드라쿨장"], ""]], "query": "뱀파장"}
+{"exact": "높음", "hits": [["unique", "강철찢개", "Steelrend", ["오거장", "스틸렌드"], ""]], "query": "오거장"}
+{"exact": "높음", "hits": [["unique", "불카토스의 결혼반지", "Bul-Kathos' Wedding Band", ["발카링", "불카링", "웨딩링"], ""]], "query": "발카링"}
+{"exact": "높음", "hits": [["unique", "대군주의 진노", "Highlord's Wrath", ["하이로드", "하이로드아뮬"], ""]], "query": "하이로드"}
+{"exact": "높음", "hits": [["unique", "자카룸의 전령", "Herald of Zakarum", ["자카럼", "유닉길디드", "호즈", "HOZ"], ""]], "query": "자카럼"}
+{"exact": "높음", "hits": [["unique", "시대의 왕관", "Crown of Ages", ["코아", "유닉코로나", "크라운오브에이지"], ""]], "query": "코아"}
+{"exact": "높음", "hits": [["unique", "사신의 종소리", "The Reaper's Toll", ["유닉쓰레셔", "리퍼스톨", "사종"], ""]], "query": "사종"}
+{"exact": "높음", "hits": [["runeword", "명예의 굴레", "Chains of Honor", ["명굴", "COH"], ""]], "query": "명굴"}
+{"exact": "높음", "hits": [["runeword", "죽어가는 자의 숨결", "Breath of the Dying", ["죽숨", "BOTD"], ""]], "query": "죽숨"}
+{"exact": "높음", "hits": [["runeword", "추방", "Exile", ["망명"], ""]], "query": "망명"}
+{"exact": "높음", "hits": [["runeword", "마지막 소원", "Last Wish", ["마소"], ""]], "query": "마소"}
+{"exact": "높음", "hits": [["runeword", "꺼져가는 불길", "Flickering Flame", ["꺼불"], ""]], "query": "꺼불"}
+{"exact": "높음", "hits": [["set", "안수", "Laying of Hands", ["고무장갑", "안수장"], ""]], "query": "고무장갑"}
+{"exact": "높음", "hits": [["set", "기욤의 얼굴", "Guillaume's Face", ["길리엄", "기욤뚝"], ""]], "query": "길리엄"}
+{"exact": "높음", "hits": [["unique", "추위의 파열", "Cold Rupture", ["냉기파괴참", "냉파참"], ""]], "query": "냉파참"}
+{"exact": "높음", "hits": [["unique", "불길의 균열", "Flame Rift", ["화염파괴참", "화파참"], ""]], "query": "화파참"}
+{"exact": "높음", "hits": [["unique", "천상의 틈", "Crack of the Heavens", ["번개파괴참", "번파참"], ""]], "query": "번파참"}
+{"exact": "높음", "hits": [["unique", "부패의 분열", "Rotting Fissure", ["독파괴참", "독파참"], ""]], "query": "독파참"}
+{"exact": "높음", "hits": [["unique", "장대막이", "Shaftstop", ["샤프트", "유닉메쉬"], ""]], "query": "유닉메쉬"}
+{"exact": "높음", "hits": [["unique", "스쿨더의 분노", "Skullder's Ire", ["스컬더", "유닉러셋"], ""]], "query": "유닉러셋"}
+{"exact": "높음", "hits": [["base", "메쉬 아머", "Mesh Armor", ["메쉬아머"], "익셉셔널"]], "query": "메쉬 아머"}
+{"exact": "높음", "hits": [["base", "러셋 아머", "Russet Armor", ["러셋아머"], "익셉셔널"]], "query": "러셋 아머"}
+{"exact": "높음", "hits": [["base", "본위브 부츠", "Boneweave Boots", [], "엘리트"]], "query": "본위브 부츠"}
+{"exact": "높음", "hits": [["base", "샤크스킨 부츠", "Sharkskin Boots", ["샤크스킨부츠"], "익셉셔널"]], "query": "샤크스킨 부츠"}
+{"exact": "높음", "hits": [["base", "메쉬 부츠", "Mesh Boots", ["메쉬부츠"], "익셉셔널"]], "query": "메쉬 부츠"}
+{"exact": "높음", "hits": [["base", "그림 헬름", "Grim Helm", ["그림헬름"], "익셉셔널"]], "query": "그림 헬름"}
+{"exact": "낮음", "hits": [], "query": "데몬하이드 벨트"}
+{"exact": "낮음", "hits": [], "query": "스캐럽 부츠"}
+{"exact": "낮음", "hits": [["unique", "할리퀸 관모", "Harlequin Crest", ["샤코", "유닉샤코", "할리퀸 크레스트"], ""], ["base", "샤코", "Shako", [""], "엘리트"]], "query": "샤코"}
+{"exact": "높음", "hits": [["unique", "할리퀸 관모", "Harlequin Crest", ["샤코", "유닉샤코", "할리퀸 크레스트"], ""]], "query": "할리퀸 관모"}
+{"exact": "높음", "hits": [["unique", "할리퀸 관모", "Harlequin Crest", ["샤코", "유닉샤코", "할리퀸 크레스트"], ""]], "query": "Harlequin Crest"}
+{"exact": "높음", "hits": [["runeword", "수수께끼", "Enigma", ["수수"], ""]], "query": "수수께끼"}
+{"exact": "높음", "hits": [["runeword", "수수께끼", "Enigma", ["수수"], ""]], "query": "Enigma"}
+{"exact": "높음", "hits": [["rune", "베르 룬", "Ber Rune", ["베르", "Ber", "베르룬"], ""]], "query": "베르 룬"}
+{"exact": "높음", "hits": [["rune", "베르 룬", "Ber Rune", ["베르", "Ber", "베르룬"], ""]], "query": "Ber Rune"}
+{"exact": "높음", "hits": [["rune", "자 룬", "Jah Rune", ["자", "Jah", "자룬"], ""]], "query": "자 룬"}
+{"exact": "높음", "hits": [["unique", "요르단의 반지", "The Stone of Jordan", ["조던", "조던링", "SOJ"], ""]], "query": "조던"}
+{"exact": "높음", "hits": [["unique", "마라의 만화경", "Mara's Kaleidoscope", ["마라", "마라아뮬"], ""]], "query": "마라"}
+{"exact": "높음", "hits": [["unique", "거미 그물띠", "Arachnid Mesh", ["스웹", "스웹벨트"], ""]], "query": "스웹"}
+{"exact": "높음", "hits": [["unique", "안다리엘의 두개골", "Andariel's Visage", ["안다뚝", "안다뚜껑", "안다리엘 뚜껑"], ""]], "query": "안다뚝"}
+{"exact": "낮음", "hits": [], "query": "알수없는이름"}

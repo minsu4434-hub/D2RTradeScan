@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "D2R 시세검색",
+  "version": "2.0.0",
+  "identifier": "com.d2rtradescan.app",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost https://ipc.localhost 'self';"
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/d2r-data",
+    "crates/d2r-core",
+    "crates/d2r-ocr",
+    "crates/d2r-net",
+    "crates/d2r-store",
+    "app/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+csv = "1"
+indexmap = { version = "2", features = ["serde"] }
+regex = "1"
+fancy-regex = "0.14"
+unicode-normalization = "0.1"
+thiserror = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 1

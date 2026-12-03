@@ -1,0 +1,14 @@
+{"class_skill_key": "class_skills", "compact": "시전속도20", "input": "시전 속도 +②0%", "normalize_d2r_stat": "시전 속도 +00%", "normalized": "시전 속도 +20%", "number": null, "option_key": "fcr"}
+{"class_skill_key": "class_skills", "compact": "피해증가92", "input": "피해 증가 +|9②%", "normalize_d2r_stat": "피해 증가 +190%", "normalized": "피해 증가 +|92%", "number": null, "option_key": "ed"}
+{"class_skill_key": "class_skills", "compact": "모든저항ø5", "input": "모든 저항 +Ø5", "normalize_d2r_stat": "모든 저항 +05", "normalized": "모든 저항 +ø5", "number": null, "option_key": "@res"}
+{"class_skill_key": "class_skills", "compact": "공격속도15", "input": "공격 속도 †15%", "normalize_d2r_stat": "공격 속도 +15%", "normalized": "공격 속도 †15%", "number": null, "option_key": "ias"}
+{"class_skill_key": "class_skills", "compact": "내구도224", "input": "내구도: 2| / 24", "normalize_d2r_stat": "내구도: 2| / 24", "normalized": "내구도: 2| / 24", "number": null, "option_key": "durability"}
+{"class_skill_key": "class_skills", "compact": "방어력0", "input": "방어력 +||0", "normalize_d2r_stat": "방어력 +||0", "normalized": "방어력 +||0", "number": null, "option_key": "def"}
+{"class_skill_key": "class_skills", "compact": "요구레벨89", "input": "요구 레벨: 89", "normalize_d2r_stat": "요구 레벨: 89", "normalized": "요구 레벨: 89", "number": null, "option_key": "level"}
+{"class_skill_key": "class_skills", "compact": "거인의복수", "input": "ÿc4거인의 복수", "normalize_d2r_stat": "ÿc4거인의 복수", "normalized": "거인의 복수", "number": null, "option_key": "거인의복수"}
+{"class_skill_key": "class_skills", "compact": "helloworld", "input": "’‘−–  Hello   World  ", "normalize_d2r_stat": "’‘−–  Hello   World  ", "normalized": "''-- hello world", "number": null, "option_key": "helloworld"}
+{"class_skill_key": "class_skills", "compact": "35fastercastrate", "input": "+35% Faster Cast Rate", "normalize_d2r_stat": "+35% Faster Cast Rate", "normalized": "+35% faster cast rate", "number": null, "option_key": "fcr"}
+{"class_skill_key": "class_skills", "compact": "regeneratemana10", "input": "Regenerate Mana 10%", "normalize_d2r_stat": "Regenerate Mana 10%", "normalized": "regenerate mana 10%", "number": null, "option_key": "mana_regen"}
+{"class_skill_key": "skill_sor_fire", "compact": "화염기술피해10", "input": "화염 기술 피해 +10%", "normalize_d2r_stat": "화염 기술 피해 +10%", "normalized": "화염 기술 피해 +10%", "number": null, "option_key": "dmg"}
+{"class_skill_key": "skill_pal_combat", "compact": "전투기술1성기사전용", "input": "전투 기술 +1 (성기사 전용)", "normalize_d2r_stat": "전투 기술 +1 (성기사 전용)", "normalized": "전투 기술 +1 (성기사 전용)", "number": null, "option_key": "전투기술1성기사전용"}
+{"class_skill_key": "class_skills_sor", "compact": "원소술사기술3", "input": "원소술사 기술 +3", "normalize_d2r_stat": "원소술사 기술 +3", "normalized": "원소술사 기술 +3", "number": null, "option_key": "원소술사기술3"}

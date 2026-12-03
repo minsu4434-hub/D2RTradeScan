@@ -1,16 +1,17 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-.venv/
-venv/
-env/
-*.egg-info/
-dist/
-build/
+# Rust / Tauri build artifacts
+/target/
+app/src-tauri/target/
+/dist/
+/build/
+tools/*.exe
+tools/*.dll
+.cargo/config.toml
+
+# Large local OCR model binaries (distributed via GitHub Releases)
+/models/
 
 # Local runtime & user data
-app/py/
+userdata/
 store/
 *.db
 *.db-journal

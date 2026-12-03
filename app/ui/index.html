@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>D2R 시세검색 (Rust Edition)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app-shell">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="app-title">D2R 시세검색</span>
+      <span class="app-sub">아이템 스샷 인식 · 카오스큐브 / 트레더리 시세 비교 · Rust Native v2.0</span>
+    </div>
+    <div class="topbar-right">
+      <button id="btn-pin" class="small pin-btn" title="창 항상 위 고정 (듀얼모니터·창모드 D2R 플레이 시 추천)">📌 항상 위</button>
+      <span id="ocr-status-badge" class="ocr-badge" data-tip="C-154">OCR 준비 중…</span>
+      <button id="btn-settings" class="small" data-tip="C-150">⚙ 설정</button>
+    </div>
+  </header>
+
+  <!-- Unified Fixed-Height Summary / Live Progress Strip (Zero Layout Shift) -->
+  <div id="live-strip" class="live-strip" role="status" aria-live="polite">
+    <div id="strip-summary" class="strip-summary">
+      <span id="strip-accent" class="strip-accent"></span>
+      <span id="strip-verdict" class="strip-verdict" style="display:none;" title="클릭하면 [아이템 판별] 탭으로 이동"></span>
+      <span id="strip-item" class="strip-item"></span>
+      <span id="strip-sep" class="strip-sep" style="display:none;">│</span>
+      <span id="strip-price" class="strip-price" title="클릭하면 [결과] 탭으로 이동"></span>
+      <span id="strip-hint" class="strip-hint">Ctrl+V 스샷 붙여넣기 · Ctrl+F 빠른 이름 검색 · F5 시세 검색</span>
+    </div>
+    <div id="strip-progress" class="strip-progress">
+      <span id="progress-label" class="progress-label">작업 진행 중…</span>
+      <div class="progress-track">
+        <span id="progress-fill" class="progress-fill"></span>
+      </div>
+      <span id="progress-pct" class="progress-pct"></span>
+      <button id="btn-progress-cancel" class="small danger" style="display:none;">중지 (Esc)</button>
+    </div>
+  </div>
+
+  <!-- 5-Tab Bar -->
+  <nav class="tabbar" role="tablist">
+    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="search" data-tip="C-01">검색 <small style="opacity:.65;">(Ctrl+1)</small></button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="results" data-tip="C-100">결과 <span id="tab-result-cnt" class="tab-pill">0</span></button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="appraisal" data-tip="C-19">아이템 판별 <span id="tab-appr-badge" class="tab-pill" style="display:none"></span></button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="history" data-tip="C-130">예전 시세</button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="runs" data-tip="C-140">검색 기록</button>
+  </nav>
+
+  <!-- Tab Body -->
+  <main class="tab-body">
+    <!-- TAB 1: SEARCH -->
+    <section id="pane-search" class="tab-pane active">
+      <div class="search-grid">
+        <!-- Left: Screenshot Dropzone & Crop -->
+        <div class="search-left">
+          <fieldset style="flex:1; display:flex; flex-direction:column; gap:6px; min-height:0;">
+            <legend data-tip="C-01">스크린샷 입력 (Ctrl+V / 드래그 / 영역 지정)</legend>
+            <div id="dropzone" class="dropzone sunken">
+              <div id="dropzone-hint" class="dropzone-hint">
+                <strong>Ctrl+V 로 아이템 스샷 붙여넣기</strong>
+                <span>또는 이미지를 끌어다 놓거나 아래 [파일 열기] 클릭<br>미리보기 위를 드래그하면 원하는 툴팁 영역만 잘라 인식합니다</span>
+              </div>
+              <div id="canvas-scroll" class="canvas-scroll">
+                <canvas id="preview-canvas"></canvas>
+              </div>
+            </div>
+            <input id="file-input" type="file" accept="image/*" style="display:none">
+            <div class="row">
+              <button id="btn-open-file" data-tip="C-02">파일 열기</button>
+              <button id="btn-paste" data-tip="C-03">클립보드 붙여넣기</button>
+              <button id="btn-zoom" data-tip="C-04" disabled>확대</button>
+              <button id="btn-crop-ocr" data-tip="C-05" disabled>선택 영역 인식</button>
+              <button id="btn-reocr" data-tip="C-21" disabled>다시 인식</button>
+              <button id="btn-clear-img" data-tip="C-06" disabled>지우기</button>
+            </div>
+            <div class="row-between" style="font-size:11.5px; color:var(--muted);">
+              <span id="ocr-meta-info">대기 중</span>
+              <button id="btn-raw-text" class="small" data-tip="C-20" disabled>OCR 원문 보기</button>
+            </div>
+          </fieldset>
+        </div>
+
+        <!-- Right: Lookup, Recognized Item, Options, Market Filters -->
+        <div class="search-right">
+          <!-- Quick Manual Slang/Name Search -->
+          <fieldset>
+            <legend>직접 이름 / 줄임말 검색 (Ctrl+F · Enter 바로 검색 · Shift+Enter 적용만)</legend>
+            <div class="row">
+              <div class="lookup-wrap">
+                <input id="lookup-input" type="text" style="width:100%;" placeholder="예: 구탄, 신탄, 신라세, 수수께끼, 슬픔, 샤코, Grief… (클릭 시 최근 검색 표시)" data-tip="C-10">
+                <div id="lookup-list" class="lookup-list"></div>
+              </div>
+              <button id="btn-lookup-go" class="primary">바로 검색</button>
+            </div>
+          </fieldset>
+
+          <!-- Recognized Item Fields -->
+          <fieldset>
+            <legend>
+              인식된 아이템
+              <span id="conf-badge" class="badge badge-muted" style="margin-left:6px;" data-tip="C-19">미확인</span>
+            </legend>
+            <div class="form-grid">
+              <label for="f-ko">한글 이름</label>
+              <input id="f-ko" type="text" data-tip="C-10" placeholder="예: 슬픔, 할리퀸 관모">
+              <label for="f-en">영문 이름</label>
+              <input id="f-en" type="text" data-tip="C-11" placeholder="예: Grief, Harlequin Crest">
+
+              <label for="f-kind">종류</label>
+              <select id="f-kind" data-tip="C-12"></select>
+              <label for="f-base">베이스</label>
+              <input id="f-base" type="text" data-tip="C-13" placeholder="예: 버서커 액스 / Berserker Axe">
+
+              <label for="f-sockets">소켓</label>
+              <div class="row">
+                <input id="f-sockets" type="number" min="0" max="6" value="0" style="width:52px;" data-tip="C-14">
+                <label class="chk" data-tip="C-15"><input id="f-ethereal" type="checkbox"> 무형(에테)</label>
+                <label class="chk"><input id="f-superior" type="checkbox"> 고급</label>
+              </div>
+              <label for="f-tier">등급/상세</label>
+              <div class="row">
+                <input id="f-tier" type="text" style="width:76px;" placeholder="엘리트 등">
+                <span class="mini-lbl">수량</span>
+                <input id="f-qty" type="number" min="0" max="99999" value="0" style="width:56px;" title="수량">
+                <span class="mini-lbl">요구Lv</span>
+                <input id="f-level" type="number" min="0" max="99" value="0" style="width:48px;" title="요구 레벨">
+              </div>
+            </div>
+            <div id="item-warnings" class="notice-box" style="display:none; margin-top:6px;"></div>
+          </fieldset>
+
+          <!-- Options Table -->
+          <fieldset style="display:flex; flex-direction:column; gap:5px;">
+            <legend data-tip="C-16">인식된 옵션 및 수치 필터 (셀 클릭으로 바로 수정)</legend>
+            <div class="table-wrap sunken" style="max-height:175px; min-height:95px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:44%;">옵션명</th>
+                    <th style="width:16%;">수치</th>
+                    <th style="width:10%;">단위</th>
+                    <th style="width:14%;">최소(필터)</th>
+                    <th style="width:14%;">최대(필터)</th>
+                    <th style="width:28px;"></th>
+                  </tr>
+                </thead>
+                <tbody id="opts-tbody"></tbody>
+              </table>
+            </div>
+            <div class="row-between">
+              <div class="row">
+                <button id="btn-add-opt" class="small" data-tip="C-17">+ 옵션 추가</button>
+                <label class="chk" data-tip="C-76"><input id="f-ignore-opts" type="checkbox" checked> 수치 필터 무시 (전체 불러와 유사도순 정렬)</label>
+              </div>
+              <button id="btn-reappraise" class="small">판별 새로고침</button>
+            </div>
+          </fieldset>
+
+          <!-- Market & Site Conditions -->
+          <fieldset>
+            <legend>검색 사이트 및 거래 조건</legend>
+            <div class="row" style="margin-bottom:6px;">
+              <strong style="font-size:12px;">사이트:</strong>
+              <label class="chk" data-tip="C-31"><input id="s-chaoscube" type="checkbox" checked> 카오스큐브</label>
+              <label class="chk" data-tip="C-30"><input id="s-traderie" type="checkbox" checked> 트레더리<span id="s-traderie-state" style="color:var(--red); font-weight:700; margin-left:2px;"></span></label>
+              <span style="margin-left:8px; color:var(--muted);">|</span>
+              <label class="chk" data-tip="C-63"><input id="f-completed" type="checkbox"> 완료글 포함</label>
+              <label class="chk" data-tip="C-43"><input id="f-dedup" type="checkbox" checked> 중복 제거</label>
+              <label class="chk" data-tip="C-48"><input id="f-unknown-market" type="checkbox" checked> 미표기 포함</label>
+            </div>
+            <div class="row">
+              <label>구분
+                <select id="f-side" data-tip="C-42">
+                  <option value="both">둘 다</option>
+                  <option value="sell" selected>판매글</option>
+                  <option value="buy">구매글</option>
+                </select>
+              </label>
+              <label>래더
+                <select id="f-season" data-tip="C-45">
+                  <option value="all">전체</option>
+                  <option value="ladder">래더</option>
+                  <option value="nonladder">비래더</option>
+                </select>
+              </label>
+              <label>모드
+                <select id="f-mode" data-tip="C-50">
+                  <option value="all">전체</option>
+                  <option value="sc">소프트코어</option>
+                  <option value="hc">하드코어</option>
+                </select>
+              </label>
+              <label>플랫폼
+                <select id="f-platform" data-tip="C-60">
+                  <option value="pc">PC</option>
+                  <option value="all">전체</option>
+                  <option value="ps">PlayStation</option>
+                  <option value="xbox">Xbox</option>
+                  <option value="switch">Switch</option>
+                </select>
+              </label>
+              <label class="chk"><input id="f-strict-base" type="checkbox"> 룬워드 같은 베이스만</label>
+            </div>
+          </fieldset>
+
+          <!-- Sticky Action Bar -->
+          <div class="row-between search-actions">
+            <div class="row">
+              <button id="btn-search" class="primary" style="padding:6px 20px; font-size:13px;" data-tip="C-80">🔍 시세 검색 (F5)</button>
+              <button id="btn-search-force" data-tip="C-118">새로고침 (Ctrl+F5)</button>
+              <button id="btn-cancel" class="danger" data-tip="C-81" disabled>중지 (Esc)</button>
+            </div>
+            <div class="row">
+              <button id="btn-open-browser" data-tip="C-82">브라우저로 바로 열기</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: RESULTS -->
+    <section id="pane-results" class="tab-pane">
+      <div class="summary-card">
+        <div id="res-summary-my" class="summary-my">검색을 실행하면 내 아이템 핵심 수치와 시세 요약이 표시됩니다.</div>
+        <div id="res-summary-price" class="summary-price"></div>
+      </div>
+      <div id="res-site-cards" class="site-cards" data-tip="C-120"></div>
+      <div class="row-between">
+        <div class="row">
+          <label>정렬
+            <select id="res-sort" data-tip="C-61">
+              <option value="sim">비슷한 수치 우선</option>
+              <option value="latest">최신순</option>
+              <option value="low">가격 낮은순 (통화별)</option>
+              <option value="high">가격 높은순 (통화별)</option>
+            </select>
+          </label>
+          <label class="chk" data-tip="C-113"><input id="res-only-sim" type="checkbox"> 비슷한 매물만 (유사도 70%+)</label>
+          <span id="res-counts" style="font-size:12px; color:var(--muted); margin-left:6px;" data-tip="C-121"></span>
+        </div>
+        <div class="row">
+          <span style="font-size:11.5px; color:var(--muted);">행 더블클릭으로 원문 열기</span>
+          <button id="btn-export-csv" class="small" data-tip="C-117" disabled>CSV 내보내기</button>
+        </div>
+      </div>
+      <div class="table-wrap sunken">
+        <table>
+          <thead>
+            <tr>
+              <th>사이트</th>
+              <th>구분</th>
+              <th>조건</th>
+              <th style="width:48%;">매물 / 유사도 / 핵심 수치</th>
+              <th class="num">가격</th>
+              <th>시각</th>
+              <th class="center">열기</th>
+            </tr>
+          </thead>
+          <tbody id="res-tbody">
+            <tr><td colspan="7" class="empty-msg">시세 검색을 실행하면 매물이 여기에 표시됩니다.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 3: APPRAISAL -->
+    <section id="pane-appraisal" class="tab-pane">
+      <div id="appr-banner" class="verdict-banner" style="color:#4a148c; background:#f3e5f5;">
+        <div>
+          <div id="appr-label" class="verdict-title">판별 대기 중</div>
+          <div id="appr-summary" class="verdict-summary">스크린샷을 붙여넣거나 아이템을 검색하면 D2R 컷라인·티어·소켓 기준 상세 판별이 표시됩니다.</div>
+        </div>
+        <div id="appr-slot" class="verdict-slot"></div>
+      </div>
+      <div id="appr-warn" class="verdict-warn" style="display:none;"></div>
+      <div id="appr-safeguards" class="safeguard-box" style="display:none;"></div>
+      <fieldset>
+        <legend>판별 근거</legend>
+        <div id="appr-reasons" class="reasons-grid"></div>
+      </fieldset>
+      <fieldset style="flex:1; display:flex; flex-direction:column; min-height:0;">
+        <legend>옵션별 수치 분석 (만점 대비 비율 · 컷라인)</legend>
+        <div class="table-wrap sunken">
+          <table>
+            <thead>
+              <tr>
+                <th>옵션</th>
+                <th>내 수치</th>
+                <th>허용 범위</th>
+                <th style="width:150px;">달성도</th>
+                <th>등급</th>
+                <th>시세 영향 설명</th>
+              </tr>
+            </thead>
+            <tbody id="appr-stats-tbody"></tbody>
+          </table>
+        </div>
+      </fieldset>
+    </section>
+
+    <!-- TAB 4: PRICE HISTORY -->
+    <section id="pane-history" class="tab-pane">
+      <div class="row-between">
+        <div class="row">
+          <strong id="hist-item-label" style="color:var(--navy);">아이템 미선택</strong>
+          <label>기간
+            <select id="hist-days" data-tip="C-130">
+              <option value="7">최근 7일</option>
+              <option value="30" selected>최근 30일</option>
+              <option value="90">최근 90일</option>
+            </select>
+          </label>
+          <label class="chk" data-tip="C-131"><input id="hist-src-site" type="checkbox" checked> 실제 거래완료(사이트)</label>
+          <label class="chk" data-tip="C-131"><input id="hist-src-local" type="checkbox" checked> 내 검색 기록</label>
+          <select id="hist-season" data-tip="C-132">
+            <option value="all">래더 전체</option>
+            <option value="ladder">래더</option>
+            <option value="nonladder">비래더</option>
+          </select>
+          <select id="hist-mode" data-tip="C-133">
+            <option value="all">모드 전체</option>
+            <option value="sc">소프트코어</option>
+            <option value="hc">하드코어</option>
+          </select>
+        </div>
+        <div class="row">
+          <button id="btn-fetch-completed" class="primary small" data-tip="C-131">카오스큐브 실제 거래완료 조회</button>
+          <button id="btn-refresh-hist" class="small">기록 다시 읽기</button>
+        </div>
+      </div>
+      <div id="hist-status" style="font-size:12px; color:var(--muted);"></div>
+      <div id="hist-chart" class="chart-box sunken">
+        <span class="empty-msg">표시할 시세 이력이 없습니다. [카오스큐브 실제 거래완료 조회]를 눌러 불러오세요.</span>
+      </div>
+      <div class="table-wrap sunken" style="min-height:130px;">
+        <table>
+          <thead>
+            <tr>
+              <th>날짜</th><th>사이트</th><th>래더</th><th>모드</th><th>출처</th><th>재료/변형</th>
+              <th>통화</th><th class="num">중앙값</th><th class="num">평균</th><th class="num">최저</th><th class="num">최고</th><th class="num">표본</th>
+            </tr>
+          </thead>
+          <tbody id="hist-tbody"></tbody>
+        </table>
+      </div>
+      <fieldset id="tr-hist-box" style="display:none;">
+        <legend>트레더리 관측 호가 이력 (룬/아이템 표기 · 체결가 아님)</legend>
+        <div class="table-wrap sunken" style="max-height:130px;">
+          <table>
+            <thead><tr><th>관측일</th><th>래더</th><th>모드</th><th>구분</th><th>완료</th><th>제시 조건</th></tr></thead>
+            <tbody id="tr-hist-tbody"></tbody>
+          </table>
+        </div>
+      </fieldset>
+    </section>
+
+    <!-- TAB 5: SEARCH RUNS HISTORY -->
+    <section id="pane-runs" class="tab-pane">
+      <div class="row-between">
+        <span style="font-size:12px; color:var(--muted);">행 더블클릭 또는 [불러오기]로 과거 검색 조건과 아이템을 복원할 수 있습니다.</span>
+        <div class="row">
+          <button id="btn-runs-reload" class="small">새로고침</button>
+          <button id="btn-runs-del-sel" class="small danger">선택 삭제</button>
+          <button id="btn-runs-clear" class="small danger">전체 삭제</button>
+        </div>
+      </div>
+      <div class="table-wrap sunken">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:28px;"></th>
+              <th>검색 시각</th>
+              <th>아이템</th>
+              <th>종류</th>
+              <th>조건</th>
+              <th class="num">결과 건수</th>
+              <th>작업</th>
+            </tr>
+          </thead>
+          <tbody id="runs-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Bottom Status & Contextual Help Bar -->
+  <footer class="statusbar">
+    <div id="status-main" class="status-cell" style="min-width:190px; font-weight:600;">준비 완료</div>
+    <div id="status-help" class="status-cell status-help">항목에 마우스를 올리면 상세 설명이 여기에 표시됩니다.</div>
+    <div id="status-ver" class="status-cell">Rust v2.0</div>
+  </footer>
+</div>
+
+<!-- Floating Tooltip -->
+<div id="floating-tip"></div>
+
+<!-- Settings Modal -->
+<div id="modal-settings" class="modal-backdrop">
+  <div class="modal-win">
+    <div class="modal-head">
+      <span>설정</span>
+      <button id="btn-settings-x" class="small">✕</button>
+    </div>
+    <div class="modal-body">
+      <fieldset>
+        <legend>조회 간격 및 캐시</legend>
+        <div class="form-grid">
+          <label for="st-site-gap">요청 간격(초)</label>
+          <input id="st-site-gap" type="number" min="3" max="15" value="3">
+          <label for="st-ttl">캐시 유지(분)</label>
+          <input id="st-ttl" type="number" min="1" max="120" value="10">
+          <label for="st-log-days">로그 보관(일)</label>
+          <select id="st-log-days">
+            <option value="7">7일</option>
+            <option value="30">30일</option>
+            <option value="90">90일</option>
+          </select>
+          <label>OCR 언어</label>
+          <div class="row">
+            <label class="chk"><input id="st-ko" type="checkbox" checked> 한국어</label>
+            <label class="chk"><input id="st-en" type="checkbox" checked> 영어</label>
+          </div>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>트레더리 자동 조회 (비로그인 1회 표본 조회)</legend>
+        <div id="st-traderie-notice" class="notice-box"></div>
+        <label class="chk" style="margin-top:6px; font-weight:700;">
+          <input id="st-traderie-enabled" type="checkbox" checked> 트레더리 자동 조회 허용 (검색 화면 체크박스로 건별 켜기/끄기 가능)
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>데이터 관리</legend>
+        <div class="row-between">
+          <span id="st-data-dir" style="font-size:11.5px; color:var(--muted); word-break:break-all;"></span>
+        </div>
+        <div class="row" style="margin-top:6px;">
+          <button id="btn-clear-cache" class="small">캐시 비우기</button>
+          <button id="btn-backup-db" class="small">DB 백업 만들기</button>
+        </div>
+      </fieldset>
+    </div>
+    <div class="modal-foot">
+      <button id="btn-settings-cancel">취소</button>
+      <button id="btn-settings-save" class="primary">저장</button>
+    </div>
+  </div>
+</div>
+
+<!-- Raw OCR Text Modal -->
+<div id="modal-raw" class="modal-backdrop">
+  <div class="modal-win">
+    <div class="modal-head">
+      <span>OCR 인식 원문</span>
+      <button id="btn-raw-x" class="small">✕</button>
+    </div>
+    <div class="modal-body">
+      <textarea id="raw-text-area" rows="16" readonly style="width:100%; font-family:Consolas,monospace; font-size:12px;"></textarea>
+    </div>
+    <div class="modal-foot">
+      <button id="btn-raw-copy">복사</button>
+      <button id="btn-raw-close" class="primary">닫기</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
