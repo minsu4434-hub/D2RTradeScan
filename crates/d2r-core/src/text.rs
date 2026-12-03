@@ -43,7 +43,8 @@ pub const OPTIONS: &[(&str, &[&str])] = &[
     ("light_res", &["번개 저항", "lightning resist"]),
     ("poison_res", &["독 저항", "poison resist"]),
     ("bonus_def", &["추가 방어력"]),
-    ("flat_dr", &["물리 피해 감소 (수치)"]),
+    ("flat_dr", &["물리 피해 감소 (수치)", "피해 감소 (수치)", "물리 피해 감소"]),
+    ("magic_damage_reduction", &["마법 피해 감소", "magic damage reduced"]),
     ("heal_kill", &["적 처치 시 생명력"]),
     ("mana_kill", &["적 처치 시 마나"]),
 ];
@@ -77,11 +78,26 @@ static RE_STAT_K1: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<
 
 static RE_OPT_LEVEL_SD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^착용\s*가능한\s*레(?:벨|를)\s*[:.·•]?\s*\d").unwrap());
 static RE_OPT_REQ: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"필요\s*힘|필요\s*민첩|required strength|required dexterity|requirements").unwrap());
-static RE_OPT_ELEM_FULL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:한손|양손|화염|냉기|번개|마법)피해(?:추가)?$").unwrap());
+static RE_OPT_ELEM_FULL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:한손|양손|투척)피해|^(?:화염|냉기|번개|독|마법)피해(?:\d+.*추가|추가)?$|adds\d+.*(?:fire|cold|lightning|poison|magic)damage|poisondamageover")
+        .unwrap()
+});
 static RE_OPT_ELEM_MM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:최소|최대)(?:화염|냉기|번개|독)피해|(?:minimum|maximum)(?:fire|cold|lightning|poison)damage").unwrap());
+static RE_OPT_MISC_DMG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"공격자가받는(?:번개)?피해|attackertakes(?:lightning)?damage|피해의\d+가마나로|damagetakengoestomana")
+        .unwrap()
+});
 static RE_OPT_ED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"피해\s*[+−-]?\s*\d+\s*%\s*증가").unwrap());
 static RE_OPT_EDEF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"방어력\s*[+−-]?\s*\d+\s*%\s*증가").unwrap());
-static RE_OPT_DR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"피해\s*\d+\s*%\s*감소").unwrap());
+static RE_OPT_MAGIC_DR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"마법\s*피해(?:\s*\d+\s*감소|\s*감소)|\bmagic\s+damage\s+reduced\b").unwrap()
+});
+static RE_OPT_DR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"피해\s*\d+\s*%\s*감소|\bdamage\s+reduced\s+by\s+\d+\s*%").unwrap()
+});
+static RE_OPT_FLAT_DR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:물리\s*)?피해\s*\d+\s*감소|\bdamage\s+reduced\s+by\s+\d+\b").unwrap()
+});
 
 pub static NUM_RE: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<![\d.,])([+\-−]?\s*\d+(?:[.,]\d+)?)\s*(%)?").unwrap());
 
@@ -176,6 +192,15 @@ pub fn option_key(name: &str) -> String {
         return compact(&x);
     }
     let c = compact(&x);
+    if RE_OPT_MAGIC_DR.is_match(&x) {
+        return "magic_damage_reduction".to_string();
+    }
+    if RE_OPT_DR.is_match(&x) {
+        return "dr".to_string();
+    }
+    if !x.contains('%') && RE_OPT_FLAT_DR.is_match(&x) {
+        return "flat_dr".to_string();
+    }
     if c.starts_with("적의")
         || c.starts_with("대상의")
         || c.starts_with("악마에게주는")
@@ -184,6 +209,7 @@ pub fn option_key(name: &str) -> String {
         || c.contains("basedoncharacterlevel")
         || RE_OPT_ELEM_FULL.is_match(&c)
         || RE_OPT_ELEM_MM.is_match(&c)
+        || RE_OPT_MISC_DMG.is_match(&c)
     {
         return c;
     }
@@ -192,9 +218,6 @@ pub fn option_key(name: &str) -> String {
     }
     if RE_OPT_EDEF.is_match(&x) {
         return "edef".to_string();
-    }
-    if RE_OPT_DR.is_match(&x) {
-        return "dr".to_string();
     }
     let mut best: Option<(usize, &str)> = None;
     for (tok, key) in OPTION_TOKENS.iter() {

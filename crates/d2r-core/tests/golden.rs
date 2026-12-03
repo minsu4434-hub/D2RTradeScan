@@ -245,3 +245,43 @@ fn grief_duplicate_damage_disambiguates_breakpoints_and_similarity() {
     assert_eq!(sc.tier_note, "", "should have no tier gap for identical +395 roll");
     assert!(sc.similarity.unwrap_or(0) >= 95, "expected >=95% similarity, got {:?}", sc);
 }
+
+#[test]
+fn damage_reduction_and_elemental_damage_never_become_flat_dmg() {
+    use d2r_core::model::parse_option;
+
+    // Flat DR: "피해 3 감소" -> flat_dr ("물리 피해 감소 (수치)"), NOT "dmg" ("피해")
+    assert_eq!(option_key("피해 3 감소"), "flat_dr");
+    assert_eq!(option_key("Damage Reduced by 3"), "flat_dr");
+    assert_eq!(
+        parse_option("피해 3 감소"),
+        Some(["물리 피해 감소 (수치)".into(), "3".into(), "".into()])
+    );
+
+    // Magic DR: "마법 피해 3 감소" -> magic_damage_reduction ("마법 피해 감소"), NOT "dmg"
+    assert_eq!(option_key("마법 피해 3 감소"), "magic_damage_reduction");
+    assert_eq!(option_key("Magic Damage Reduced by 3"), "magic_damage_reduction");
+    assert_eq!(
+        parse_option("마법 피해 3 감소"),
+        Some(["마법 피해 감소".into(), "3".into(), "".into()])
+    );
+
+    // Percent DR: "피해 10% 감소" -> dr ("피해 감소")
+    assert_eq!(option_key("피해 10% 감소"), "dr");
+    assert_eq!(option_key("Damage Reduced by 10%"), "dr");
+    assert_eq!(
+        parse_option("피해 10% 감소"),
+        Some(["피해 감소".into(), "10".into(), "%".into()])
+    );
+
+    // Non-flat-damage lines must NOT collapse to "dmg"
+    assert_ne!(option_key("공격자가 받는 피해 5"), "dmg");
+    assert_ne!(option_key("피해의 5%가 마나로 전환됨"), "dmg");
+    assert_ne!(option_key("화염 피해 10-20 추가"), "dmg");
+    assert_ne!(option_key("마법 피해 1-10 추가"), "dmg");
+    assert_ne!(option_key("투척 피해: 30~60"), "dmg");
+
+    // Genuine Grief flat damage still maps to "dmg"
+    assert_eq!(option_key("피해 +375"), "dmg");
+    assert_eq!(parse_option("피해 +375"), Some(["피해".into(), "375".into(), "".into()]));
+}
