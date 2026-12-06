@@ -78,10 +78,21 @@ static RE_STAT_11: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<
 static RE_STAT_1D: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<=[+−-])\s*[|I](?=\d)").unwrap());
 static RE_STAT_D1: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<=\d)[|I](?=\d|\s*(?:%|$|증가|감소))").unwrap());
 static RE_STAT_K1: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<=[가-힣\s])[|I](?=-\d)").unwrap());
+// D2R's tooltip font draws "요" in "필요 힘" so OCR often drops it ("필힘: 80"), which then
+// reads as a +80 Strength roll; restore the requirement label.
+static RE_STAT_REQ: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\W*)필\s*[ㅛ요]?\s*(힘|민첩)").unwrap());
+// D2R's tooltip font "8" is often read as "B" next to a sign or digit (`피해 +B7%`, `모든 능력치 +B`).
+static RE_STAT_B8: LazyLock<FancyRegex> =
+    LazyLock::new(|| FancyRegex::new(r"(?<=[+−\-\d])\s*B(?=\d|\s*(?:%|$|증가|감소))").unwrap());
 
 static RE_OPT_LEVEL_SD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:착용\s*가능한|요구|필요|구)\s*레(?:벨|를)\s*[:.·•]?\s*\d").unwrap()
 });
+// A single class skill ("+3 생명력 추출 (강령술사 전용)", "+3 to Life Tap (Necromancer Only)"): never a stat,
+// even when the skill name contains one ("생명력"). Skill trees ("변신 기술 +3", "... Skills (Druid Only)")
+// are excluded by the caller.
+static RE_OPT_SINGLE_SKILL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\+\d+\s*(?:to\s+)?[^\d()]+\(\s*[^()]{1,16}?\s*(?:전용|only)\s*\)\s*$").unwrap());
 static RE_OPT_REQ: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"필요\s*힘|필요\s*민첩|required strength|required dexterity|requirements").unwrap());
 static RE_OPT_LIFE_LEECH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:적?중당\s*)?생명력\s*\d+\s*%\s*훔침|적?중당\s*생명력\s*\d+\s*%|생명력\s*(?:\d+\s*%?\s*)?흡수|\blife\s+stolen\s+per\s+hit\b").unwrap()
@@ -98,8 +109,11 @@ static RE_OPT_ELEM_FULL: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_OPT_ELEM_MM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:최소|최대)(?:화염|냉기|번개|독)피해|(?:minimum|maximum)(?:fire|cold|lightning|poison)damage").unwrap());
 static RE_OPT_MISC_DMG: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"공격자가받는(?:번개)?피해|attackertakes(?:lightning)?damage|피해의\d+가마나로|damagetakengoestomana")
+    Regex::new(r"공격자가받는(?:번개)?피해|공격자가(?:번개)?피해를\d*받음|attackertakes(?:lightning)?damage|피해의\d+가마나로|받는피해의\d*만큼마나회복|damagetakengoestomana")
         .unwrap()
+});
+static RE_OPT_MAX_ELEM_RES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"최대\s*(?:화염|냉기|번개|독)\s*저항|\bmaximum\s+(?:fire|cold|lightning|poison)\s+resist").unwrap()
 });
 static RE_OPT_ED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"피해\s*[+−-]?\s*\d+\s*%\s*증가").unwrap());
 static RE_OPT_EDEF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"방어력\s*[+−-]?\s*\d+\s*%\s*증가").unwrap());
@@ -193,12 +207,13 @@ pub static NUM_RE: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<
 
 /// Fix D2R font-specific OCR confusions before NFKC turns ② into 2.
 pub fn normalize_d2r_stat(text: &str) -> String {
-    let mut s = text.to_string();
+    let mut s = RE_STAT_REQ.replace(text, "${1}필요 ${2}").into_owned();
     s = RE_STAT_1.replace_all(&s, "10").into_owned();
     s = RE_STAT_2.replace_all(&s, "0").into_owned();
     s = RE_STAT_3.replace_all(&s, "0").into_owned();
     s = RE_STAT_4.replace_all(&s, "0").into_owned();
     s = RE_STAT_5.replace_all(&s, "+").into_owned();
+    s = RE_STAT_B8.replace_all(&s, "8").into_owned();
     if s.contains("내구도") {
         s = RE_STAT_DUR.replace_all(&s, "1").into_owned();
     } else {
@@ -270,6 +285,12 @@ pub fn py_round_i64(v: f64) -> i64 {
     v.round_ties_even() as i64
 }
 
+/// A single class skill line ("+3 전장의 함성 (야만용사 전용)"), never a skill tree or a stat.
+pub fn is_single_skill_line(text: &str) -> bool {
+    let x = normalized(text);
+    RE_OPT_SINGLE_SKILL.is_match(&x) && !x.contains("기술") && !x.to_lowercase().contains("skill")
+}
+
 pub fn option_key(name: &str) -> String {
     let x = normalized(name);
     if OPTIONS.iter().any(|(k, _)| *k == x) {
@@ -279,6 +300,9 @@ pub fn option_key(name: &str) -> String {
         return "level".to_string();
     }
     if RE_OPT_REQ.is_match(&x) {
+        return compact(&x);
+    }
+    if RE_OPT_SINGLE_SKILL.is_match(&x) && !x.contains("기술") && !x.contains("skill") {
         return compact(&x);
     }
     if RE_OPT_LIFE_LEECH.is_match(&x) {
@@ -306,10 +330,33 @@ pub fn option_key(name: &str) -> String {
     if !x.contains('%') && RE_OPT_FLAT_DR.is_match(&x) {
         return "flat_dr".to_string();
     }
+    if RE_OPT_MAX_ELEM_RES.is_match(&x) {
+        return "max_res".to_string();
+    }
     if c.starts_with("적의")
         || c.starts_with("대상의")
         || c.starts_with("악마에게주는")
         || c.starts_with("언데드에게주는")
+        || c.starts_with("악마에대한")
+        || c.starts_with("언데드에대한")
+        || c.starts_with("악마처치시")
+        || c.starts_with("명중률보너스")
+        || c.starts_with("최대생명력")
+        || c.starts_with("최대마나")
+        || c.starts_with("최대내구도")
+        || c.contains("원거리공격방어력")
+        || c.contains("근접공격방어력")
+        || c.contains("괴물방어력")
+        || c.contains("defensevsmissile")
+        || c.contains("defensevsmelee")
+        || c.contains("monsterdefense")
+        || c.contains("againstdemons")
+        || c.contains("againstundead")
+        || c.contains("aftereachdemonkill")
+        || c.contains("bonustoattackrating")
+        || c.contains("increasemaximumlife")
+        || c.contains("increasemaximummana")
+        || c.contains("increasemaximumdurability")
         || c.contains("캐릭터레벨에비례")
         || c.contains("basedoncharacterlevel")
         || RE_OPT_ELEM_FULL.is_match(&c)

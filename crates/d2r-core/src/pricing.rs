@@ -22,7 +22,7 @@ pub const SKILL_TREE_RULES: &[(&str, &str, &[&str])] = &[
     ("skill_pal_def", "방어 오라", &["방어오라", "defensiveauras"]),
     ("skill_ama_bow", "활과 쇠뇌", &["활과쇠뇌", "bowandcrossbow"]),
     ("skill_ama_pass", "지속효과", &["지속효과", "passiveandmagic"]),
-    ("skill_ama_jav", "창과 투창", &["창과투창", "javelinandspear"]),
+    ("skill_ama_jav", "창과 투창", &["창과투창", "투창과창", "javelinandspear"]),
     ("skill_asn_trap", "덫 기술", &["덫기술", "덫암살자", "traps"]),
     ("skill_asn_shadow", "그림자 단련", &["그림자단련", "shadowdisciplines"]),
     ("skill_asn_ma", "무술", &["무술", "martialarts"]),
@@ -48,6 +48,30 @@ pub const CLASS_SKILL_RULES: &[(&str, &str, &[&str])] = &[
     ("class_skills_ama", "아마존 스킬", &["아마존", "마존", "amazon"]),
 ];
 
+/// Tree names too short to match as substrings ("검 숙련" is a single skill, not Masteries).
+const EXACT_TREE_LABELS: &[(&str, &str)] =
+    &[("함성", "skill_bar_warcries"), ("숙련", "skill_bar_mastery"), ("덫", "skill_asn_trap")];
+
+type ClassChoice = (&'static [&'static str], &'static str);
+
+/// Tree labels shared by two classes (compact ko / en forms) and the class words that settle them.
+const SHARED_TREE_LABELS: &[(&[&str], &[ClassChoice])] = &[
+    (
+        &["소환기술", "summoningskills"],
+        &[
+            (&["강령술사", "네크로맨서", "necromancer"], "skill_nec_sum"),
+            (&["드루이드", "druid"], "skill_dru_sum"),
+        ],
+    ),
+    (
+        &["전투기술", "combatskills"],
+        &[
+            (&["성기사", "팔라딘", "paladin"], "skill_pal_combat"),
+            (&["야만용사", "바바리안", "barbarian"], "skill_bar_combat"),
+        ],
+    ),
+];
+
 const INDIVIDUAL_SKILL_EXCLUSIONS: &[&str] = &[
     "전투의함성",
     "battlecry",
@@ -62,6 +86,8 @@ pub const SIGNED_MAGNITUDE_KEYS: &[&str] = &[
     "passive_ltng_pierce",
     "passive_cold_pierce",
     "passive_fire_pierce",
+    "passive_mag_pierce",
+    "passive_dmg_pierce",
 ];
 
 const IGNORED_NON_ROLL: &[&str] = &["level", "durability", "qty", "한손피해", "양손피해", "투척피해"];
@@ -94,6 +120,18 @@ pub fn class_skill_key(text: &str, context: &str) -> String {
     let blob = STRIP_NUM_RE.replace_all(&compact(text), "").into_owned();
     if INDIVIDUAL_SKILL_EXCLUSIONS.iter().any(|ex| blob.contains(ex)) {
         return format!("staffmod:{blob}");
+    }
+    if let Some((_, key)) = EXACT_TREE_LABELS.iter().find(|(label, _)| blob == *label) {
+        return (*key).to_string();
+    }
+    // "소환 기술" / "전투 기술" exist for two classes: decide by the class named in the tooltip,
+    // never by whichever other tree happens to appear in it first.
+    let bare = blob.strip_prefix("to").unwrap_or(&blob);
+    if let Some((_, choices)) = SHARED_TREE_LABELS.iter().find(|(label, _)| label.contains(&bare)) {
+        let cblob = compact(context);
+        if let Some((_, key)) = choices.iter().find(|(classes, _)| classes.iter().any(|c| cblob.contains(c))) {
+            return (*key).to_string();
+        }
     }
     for (key, _, needles) in SKILL_TREE_RULES {
         if needles.iter().any(|n| blob.contains(n)) {
@@ -203,9 +241,12 @@ pub fn short_label(key: &str, fallback: &str) -> String {
         "passive_ltng_pierce" => Some("라깎"),
         "passive_cold_pierce" => Some("냉깎"),
         "passive_fire_pierce" => Some("화깎"),
+        "passive_mag_pierce" => Some("마깎"),
+        "passive_dmg_pierce" => Some("물깎"),
         "passive_ltng_mastery" => Some("라피"),
         "passive_cold_mastery" => Some("냉피"),
         "passive_fire_mastery" => Some("화피"),
+        "passive_mag_mastery" => Some("마법피"),
         "cold_res" => Some("냉저"),
         "fire_res" => Some("화저"),
         "light_res" => Some("번저"),
@@ -272,6 +313,91 @@ pub struct MatchScore {
     pub tier_note: String,
 }
 
+/// The option key `item_option_map` gives a tooltip row label (`None`: not an option).
+pub(crate) fn option_row_key(label: &str, item_raw: &str) -> Option<String> {
+    let ko_trees = [
+        "공격오라", "방어오라", "함성", "저주", "무술", "그림자단련", "전투숙련", "독과뼈",
+        "창과투창", "활과쇠뇌", "지속효과", "변신기술", "덫",
+    ];
+    let en_trees = [
+        "traps (", "curses (", "warcries (", "martial arts (", "shadow disciplines (",
+        "offensive auras (", "defensive auras (",
+    ];
+    let skip_prefixes = ["필요힘", "필요민첩", "대상의", "악마에게", "언데드에게", "한손피해", "양손피해"];
+    let c = compact(label);
+    let low = label.to_lowercase();
+    // Base shield header "막기 확률: 70%" (the affix reads "막기 확률 20% 증가").
+    if c.starts_with("막기확률") && label.contains(':') {
+        return None;
+    }
+    let k: String = if c.starts_with("적의독저항") || low.contains("enemy poison resistance") {
+        "passive_pois_pierce".to_string()
+    } else if c.starts_with("적의번개저항") || low.contains("enemy lightning resistance") {
+        "passive_ltng_pierce".to_string()
+    } else if c.starts_with("적의냉기저항") || low.contains("enemy cold resistance") {
+        "passive_cold_pierce".to_string()
+    } else if c.starts_with("적의화염저항") || low.contains("enemy fire resistance") {
+        "passive_fire_pierce".to_string()
+    } else if c.starts_with("적마법저항") || low.contains("enemy magic resistance") {
+        "passive_mag_pierce".to_string()
+    } else if c.starts_with("적물리피해저항") || low.contains("enemy physical damage resistance") {
+        "passive_dmg_pierce".to_string()
+    } else if c.contains("번개기술피해") || low.contains("lightning skill damage") {
+        "passive_ltng_mastery".to_string()
+    } else if c.contains("냉기기술피해") || low.contains("cold skill damage") {
+        "passive_cold_mastery".to_string()
+    } else if c.contains("화염기술피해") || low.contains("fire skill damage") {
+        "passive_fire_mastery".to_string()
+    } else if c.contains("마법기술피해") || low.contains("magic skill damage") {
+        "passive_mag_mastery".to_string()
+    } else if c.contains("독기술피해") || low.contains("poison skill damage") {
+        "passive_pois_mastery".to_string()
+    } else if c == "추가방어력" || (low.starts_with('+') && low.contains("defense") && !low.contains('%')) {
+        "bonus_def".to_string()
+    } else if c == "적처치시생명력" {
+        "heal_kill".to_string()
+    } else if c == "적처치시마나" {
+        "mana_kill".to_string()
+    } else if c.contains("전투지시") || low.contains("battle orders") {
+        "oskill:Battle Orders".to_string()
+    } else if c.contains("전투명령") || low.contains("battle command") {
+        "oskill:Battle Command".to_string()
+    } else if c.contains("전투의함성") || low.contains("battle cry") {
+        "oskill:Battle Cry".to_string()
+    } else if crate::text::is_single_skill_line(label) && {
+        // A bare tree name in that shape ("+2 함성 (야만용사 전용)") is still the tree.
+        let head = compact(label.split('(').next().unwrap_or(""));
+        let name = STRIP_NUM_RE.replace_all(&head, "");
+        let name = name.strip_prefix("to").unwrap_or(&name);
+        !ko_trees.contains(&name) && !EXACT_TREE_LABELS.iter().any(|(t, _)| *t == name) && !en_trees.iter().any(|t| low.contains(t))
+    } {
+        // "+3 전장의 함성 (야만용사 전용)" is War Cry, not the Warcries tree ("함성").
+        option_key(label)
+    } else if ((c.contains("기술")
+        && (c.contains("전용")
+            || c.contains("레벨")
+            || c.ends_with("기술")
+            || STRIP_NUM_RE.replace_all(&c, "").ends_with("기술")
+            || label.contains("기술+")
+            || label.contains("기술 +")))
+        || (low.contains("skill") && !low.contains("all skills") && !low.contains("skill damage"))
+        || ko_trees.iter().any(|t| c.contains(t))
+        || en_trees.iter().any(|t| low.contains(t)))
+        && !c.starts_with("모든기술")
+    {
+        class_skill_key(label, item_raw)
+    } else if c.contains("생명력흡수") || low.contains("life stolen") {
+        "lifedrainmindam".to_string()
+    } else if c.contains("마나흡수") || low.contains("mana stolen") {
+        "manadrainmindam".to_string()
+    } else if skip_prefixes.iter().any(|p| c.starts_with(p)) {
+        return None;
+    } else {
+        option_key(label)
+    };
+    Some(k)
+}
+
 pub fn item_option_map(item: &Item) -> (IndexMap<String, f64>, IndexMap<String, String>) {
     let (values, units, _) = item_option_map_with_all(item);
     (values, units)
@@ -283,15 +409,6 @@ fn item_option_map_with_all(
     let mut values: IndexMap<String, f64> = IndexMap::new();
     let mut units: IndexMap<String, String> = IndexMap::new();
     let mut all_vals: IndexMap<String, Vec<f64>> = IndexMap::new();
-    let ko_trees = [
-        "공격오라", "방어오라", "함성", "저주", "무술", "그림자단련", "전투숙련", "독과뼈",
-        "창과투창", "활과쇠뇌", "지속효과", "변신기술", "덫",
-    ];
-    let en_trees = [
-        "traps (", "curses (", "warcries (", "martial arts (", "shadow disciplines (",
-        "offensive auras (", "defensive auras (",
-    ];
-    let skip_prefixes = ["필요힘", "필요민첩", "대상의", "악마에게", "언데드에게", "한손피해", "양손피해"];
 
     for row in &item.options {
         let label = &row[0];
@@ -303,57 +420,8 @@ fn item_option_map_with_all(
         if label.contains("캐릭터 레벨에 비례") || label.contains("Based on Character Level") {
             continue;
         }
-        let c = compact(label);
-        let low = label.to_lowercase();
-        let k_owned: String = if c.starts_with("적의독저항") || low.contains("enemy poison resistance") {
-            "passive_pois_pierce".to_string()
-        } else if c.starts_with("적의번개저항") || low.contains("enemy lightning resistance") {
-            "passive_ltng_pierce".to_string()
-        } else if c.starts_with("적의냉기저항") || low.contains("enemy cold resistance") {
-            "passive_cold_pierce".to_string()
-        } else if c.starts_with("적의화염저항") || low.contains("enemy fire resistance") {
-            "passive_fire_pierce".to_string()
-        } else if c.contains("번개기술피해") || low.contains("lightning skill damage") {
-            "passive_ltng_mastery".to_string()
-        } else if c.contains("냉기기술피해") || low.contains("cold skill damage") {
-            "passive_cold_mastery".to_string()
-        } else if c.contains("화염기술피해") || low.contains("fire skill damage") {
-            "passive_fire_mastery".to_string()
-        } else if c.contains("독기술피해") || low.contains("poison skill damage") {
-            "passive_pois_mastery".to_string()
-        } else if c == "추가방어력" || (low.starts_with('+') && low.contains("defense") && !low.contains('%')) {
-            "bonus_def".to_string()
-        } else if c == "적처치시생명력" {
-            "heal_kill".to_string()
-        } else if c == "적처치시마나" {
-            "mana_kill".to_string()
-        } else if c.contains("전투지시") || low.contains("battle orders") {
-            "oskill:Battle Orders".to_string()
-        } else if c.contains("전투명령") || low.contains("battle command") {
-            "oskill:Battle Command".to_string()
-        } else if c.contains("전투의함성") || low.contains("battle cry") {
-            "oskill:Battle Cry".to_string()
-        } else if ((c.contains("기술")
-            && (c.contains("전용")
-                || c.contains("레벨")
-                || c.ends_with("기술")
-                || STRIP_NUM_RE.replace_all(&c, "").ends_with("기술")
-                || label.contains("기술+")
-                || label.contains("기술 +")))
-            || (low.contains("skill") && !low.contains("all skills") && !low.contains("skill damage"))
-            || ko_trees.iter().any(|t| c.contains(t))
-            || en_trees.iter().any(|t| low.contains(t)))
-            && !c.starts_with("모든기술")
-        {
-            class_skill_key(label, &item.raw)
-        } else if c.contains("생명력흡수") || low.contains("life stolen") {
-            "lifedrainmindam".to_string()
-        } else if c.contains("마나흡수") || low.contains("mana stolen") {
-            "manadrainmindam".to_string()
-        } else if skip_prefixes.iter().any(|p| c.starts_with(p)) {
+        let Some(k_owned) = option_row_key(label, &item.raw) else {
             continue;
-        } else {
-            option_key(label)
         };
         let k = canonical_check_alias(&k_owned).to_string();
         all_vals.entry(k.clone()).or_default().push(val);
@@ -411,9 +479,29 @@ pub fn item_key_rolls(item: &Item, game: &GameData) -> Vec<KeyRoll> {
         for (key, spec) in sp_map {
             let ck = canonical_check_alias(key).to_string();
             let mut val = values.get(&ck).copied().or_else(|| values.get(key).copied());
+            // Prefer the reading the game-table validator already matched to this exact spec template
+            // (e.g. Phoenix "원거리 공격 방어력 +400" -> armorclass_vs_missile), before any generic
+            // label fallback that could collide with base stats like "방어력: 148".
             if val.is_none() {
-                let opt_k = option_key(&spec.label());
-                if opt_k != "dmg" || ck == "dmg" {
+                val = item
+                    .option_checks
+                    .get(key)
+                    .filter(|c| c.status == "variable")
+                    .and_then(|c| c.value)
+                    .map(f64::from);
+            }
+            if val.is_none() {
+                let lbl = spec.label();
+                let opt_k = option_key(&lbl);
+                let exact_alias = crate::text::OPTIONS
+                    .iter()
+                    .find(|(k, _)| *k == opt_k)
+                    .is_some_and(|(_, aliases)| aliases.iter().any(|a| compact(a) == compact(&lbl)));
+                const COLLISION_KEYS: &[&str] = &[
+                    "def", "dmg", "life", "mana", "ar", "str", "dex", "vit", "energy", "ed", "edef",
+                    "cold_res", "fire_res", "light_res", "poison_res", "@res",
+                ];
+                if exact_alias || !COLLISION_KEYS.contains(&opt_k.as_str()) {
                     val = values.get(&opt_k).copied();
                 }
             }
@@ -471,12 +559,51 @@ pub fn item_key_rolls(item: &Item, game: &GameData) -> Vec<KeyRoll> {
         }
     }
 
+    // Magic / base items: lines the roll table matched (magic affixes, automods, staff mods).
+    if !is_named_kind(&item.kind) {
+        for (k, c) in &item.option_checks {
+            let Some(v) = c.value.filter(|_| c.status == "variable" && c.min < c.max) else {
+                continue;
+            };
+            // The same line as the label rules read it ("+3 순간이동 (원소술사 전용)"). Keep the label
+            // rules' key where listings use it ("oskill:Battle Orders"); hide that line's own label
+            // key, but never another stat's key.
+            let rk = crate::model::parse_option(&c.raw)
+                .and_then(|row| option_row_key(&row[0], &item.raw))
+                .map(|r| canonical_check_alias(&r).to_string());
+            let ck = canonical_check_alias(k).to_string();
+            let key = match rk {
+                Some(ref r) if r.starts_with("oskill:") && ck.starts_with("skill:") => r.clone(),
+                _ => ck,
+            };
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            if let Some(r) = rk {
+                let is_stat = crate::text::OPTIONS.iter().any(|(o, _)| *o == r) || roll_weight(&r).is_some();
+                if r == key || !is_stat {
+                    seen.insert(r);
+                }
+            }
+            let ck = key;
+            let weight = roll_weight(&ck).unwrap_or(if ck.starts_with("skill:") { 3.0 } else { 1.5 });
+            out.push(KeyRoll {
+                key: ck.clone(),
+                label: short_label(&ck, &c.label),
+                value: v as f64,
+                low: Some(c.min as f64),
+                high: Some(c.max as f64),
+                unit: c.unit.clone(),
+                weight,
+            });
+        }
+    }
+
     if !is_named_kind(&item.kind) {
         let non_def_count = values
             .keys()
             .filter(|k| {
-                !seen.contains(*k)
-                    && !IGNORED_NON_ROLL.contains(&k.as_str())
+                !IGNORED_NON_ROLL.contains(&k.as_str())
                     && k.as_str() != "def"
                     && !k.starts_with("필요")
                     && !k.starts_with("착용")
@@ -812,6 +939,21 @@ fn fmt_commas(v: f64) -> String {
     out
 }
 
+/// Market segment label of a listing: "래더 SC 판매 완료" etc.
+fn segment_tag(r: &Listing) -> String {
+    let side_lbl = match r.side.as_str() {
+        "buy" => " 구매",
+        "sell" => " 판매",
+        _ => "",
+    };
+    let comp = if r.completed { " 완료" } else { "" };
+    format!(
+        "{} {}{side_lbl}{comp}",
+        crate::model::label_of(&r.season),
+        crate::model::label_of(&r.mode)
+    )
+}
+
 pub fn summarize_prices(
     rows: &[Listing],
     item: &Item,
@@ -906,19 +1048,8 @@ pub fn summarize_prices(
     for r in &pool {
         if let Some(p) = r.price {
             if r.currency != "unknown" {
-                let side_lbl = match r.side.as_str() {
-                    "buy" => " 구매",
-                    "sell" => " 판매",
-                    _ => "",
-                };
-                let comp = if r.completed { " 완료" } else { "" };
-                let tag = format!(
-                    "{} {}{side_lbl}{comp}",
-                    crate::model::label_of(&r.season),
-                    crate::model::label_of(&r.mode)
-                );
                 cp_buckets
-                    .entry((tag, r.currency.clone()))
+                    .entry((segment_tag(r), r.currency.clone()))
                     .or_default()
                     .push(p);
                 continue;
@@ -935,26 +1066,52 @@ pub fn summarize_prices(
     let mut parts = vec![scope_label];
     let mut buckets: Vec<((String, String), Vec<f64>)> = cp_buckets.into_iter().collect();
     buckets.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
-    for ((tag, cur), mut vals) in buckets.into_iter().take(3) {
-        vals.sort_by(|a, b| a.total_cmp(b));
-        let n = vals.len();
-        let med = if n % 2 == 1 {
-            vals[n / 2]
-        } else {
-            (vals[n / 2 - 1] + vals[n / 2]) / 2.0
-        };
-        let lo = vals[0];
-        let hi = vals[n - 1];
+    for ((tag, cur), vals) in buckets.into_iter().take(3) {
+        let Some(st) = crate::market::price_stats(&vals) else { continue };
+        let n = st.count;
         if n == 1 {
-            parts.push(format!("{tag} {} {cur} (1건)", fmt_commas(med)));
-        } else {
+            parts.push(format!("{tag} {} {cur} (1건)", fmt_commas(st.median)));
+        } else if n < 4 {
             parts.push(format!(
                 "{tag} 중앙값 {} {cur} ({}~{}, {n}건)",
-                fmt_commas(med),
-                fmt_commas(lo),
-                fmt_commas(hi)
+                fmt_commas(st.median),
+                fmt_commas(st.min),
+                fmt_commas(st.max)
+            ));
+        } else {
+            // Middle half instead of min~max so one troll listing doesn't stretch the range.
+            parts.push(format!(
+                "{tag} 중앙값 {} {cur} (중간 50% {}~{}, {n}건, 신뢰도 {})",
+                fmt_commas(st.median),
+                fmt_commas(st.p25),
+                fmt_commas(st.p75),
+                st.confidence
             ));
         }
+    }
+    // Barter quotes in one unit, per market segment (season, mode, side, completed) like the CP
+    // buckets; multi-unit listings are left out because their price may be for the whole stack.
+    let mut tr_groups: IndexMap<String, Vec<&str>> = IndexMap::new();
+    for r in &pool {
+        if r.site == "traderie" && r.price.is_none() && !r.price_raw.is_empty() && r.quantity.is_none_or(|q| q <= 1) {
+            tr_groups.entry(segment_tag(r)).or_default().push(r.price_raw.as_str());
+        }
+    }
+    let mut tr_groups: Vec<(String, Vec<&str>)> = tr_groups.into_iter().collect();
+    tr_groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    let valued = tr_groups.iter().filter_map(|(tag, quotes)| Some((tag, crate::market::value_quotes(quotes)?)));
+    for (tag, qv) in valued.take(2) {
+        let unit = crate::market::payment_label(&qv.anchor);
+        let r = |v: f64| fmt_g(crate::market::round_value(v));
+        let st = &qv.stats;
+        parts.push(format!(
+            "트레더리 {tag} 환산 중앙값 {} {unit} ({}~{}, {}건, 신뢰도 {})",
+            r(st.median),
+            r(if st.count >= 4 { st.p25 } else { st.min }),
+            r(if st.count >= 4 { st.p75 } else { st.max }),
+            st.count,
+            st.confidence
+        ));
     }
     if !tr_quotes.is_empty() {
         tr_quotes.sort_by(|a, b| b.0.cmp(&a.0));

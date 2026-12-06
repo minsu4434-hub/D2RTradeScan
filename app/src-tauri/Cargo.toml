@@ -4,6 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+# `_lib` suffix avoids a name clash with the bin on Windows.
+name = "d2r_app_lib"
+# Mobile builds need ["staticlib", "cdylib", "rlib"], but a windows-gnu *debug* cdylib exceeds the PE
+# 65535-export limit (breaks `cargo test`/`cargo build`). Cargo has no per-target crate-type, so
+# tools/android_build.ps1 swaps this line to the mobile set for the APK build and restores it afterwards.
+crate-type = ["rlib"]
+
 [[bin]]
 name = "D2RTradeScan"
 path = "src/main.rs"
@@ -16,9 +24,16 @@ d2r-store = { path = "../../crates/d2r-store" }
 d2r-net = { path = "../../crates/d2r-net" }
 serde.workspace = true
 serde_json.workspace = true
+base64 = "0.22"
 indexmap.workspace = true
+url = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 tauri = { version = "2", features = [] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+tauri-plugin-opener = "2"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

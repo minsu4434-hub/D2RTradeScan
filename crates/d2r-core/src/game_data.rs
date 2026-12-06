@@ -25,7 +25,7 @@ static DIGITS_RE: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<!
 static PLAYER_LEVEL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)캐릭터\W*레벨|based on character level").unwrap());
 static LEADING_ZERO_HANGUL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0O]\s*[가-힣]").unwrap());
 static TOTAL_DEF_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[\W]*방어력\s*[:.·•]?\s*\d|^defense\s*[:.·•]?\s*\d").unwrap());
-static SKIP_REQ_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:shift|ctrl|alt|필요\s*(?:힘|민첩)|착용\s*가능한\s*(?:힘|민첩))").unwrap());
+static SKIP_REQ_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:shift|ctrl|alt|필\s*[ㅛ요]?\s*(?:힘|민첩)|착용\s*가능한\s*(?:힘|민첩))").unwrap());
 static PCT_O_O_1: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<=\d)[Øø](?=\s*0\s*/\s*0)").unwrap());
 static PCT_O_O_2: LazyLock<FancyRegex> = LazyLock::new(|| FancyRegex::new(r"(?<=[0-9Øø])\s*0\s*/\s*0(?=\D|$)").unwrap());
 static PLUS_DIGIT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\+\s*\d").unwrap());
@@ -33,6 +33,9 @@ static FCR_EXCL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"확률|순�
 static ALPHA_HANGUL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[가-힣A-Za-z]").unwrap());
 static DIGITS_ZERO_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+|[Øø]").unwrap());
 static ONLY_DIGITS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
+/// Class restriction the game appends to skill-tree bonuses: "(강령술사 전용)", "(Necromancer Only)".
+static CLASS_ONLY_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\s*[(\[{]\s*[가-힣A-Za-z ]{1,16}?\s*(?:전용|only)\s*[)\]}]?\s*$").unwrap());
 
 pub fn header_token(text: &str) -> String {
     let stripped = strip_title_badges(text);
@@ -352,7 +355,15 @@ impl GameData {
         base: &str,
         sockets: i32,
     ) -> (IndexMap<usize, Option<(String, i32, String)>>, IndexMap<String, OptionCheck>) {
-        let rule = self.specs(identity, base, sockets);
+        self.options_with(lines, &self.specs(identity, base, sockets))
+    }
+
+    /// Matches tooltip lines against `rule` (see `options`).
+    pub fn options_with(
+        &self,
+        lines: &[String],
+        rule: &[Spec],
+    ) -> (IndexMap<usize, Option<(String, i32, String)>>, IndexMap<String, OptionCheck>) {
         let mut checked: IndexMap<String, OptionCheck> = IndexMap::new();
         let mut first_index: IndexMap<String, usize> = IndexMap::new();
         let mut corrections: IndexMap<usize, Option<(String, i32, String)>> = IndexMap::new();
@@ -363,7 +374,7 @@ impl GameData {
             if PLAYER_LEVEL_RE.is_match(line) || is_range_annotation(line) {
                 continue;
             }
-            let Some((spec, observed)) = match_stat(line, &rule) else {
+            let Some((spec, observed)) = match_stat(line, rule) else {
                 continue;
             };
             let state = if spec.fixed() {
@@ -430,6 +441,117 @@ impl GameData {
             );
         }
         (corrections, checked)
+    }
+
+    /// English names of the magic affixes in a magic item's (corrected) Korean title, as
+    /// `(role, en)`; empty unless the title splits into eligible affixes in exactly one way.
+    pub fn magic_affix_names(&self, title: &str, code: &str) -> Vec<(&'static str, String)> {
+        let Some(base_entry) = self.all_bases.get(code) else {
+            return Vec::new();
+        };
+        let key = header_token(title);
+        let Some(affix) = key.strip_suffix(token(&base_entry.1).as_str()) else {
+            return Vec::new();
+        };
+        let prefixes = self.affixes(Some(code), "magic", "prefix");
+        let suffixes = self.affixes(Some(code), "magic", "suffix");
+        let mut found: BTreeSet<Vec<(&'static str, String)>> = BTreeSet::new();
+        for (p, p_en) in &prefixes {
+            if token(p) == affix {
+                found.insert(vec![("prefix", p_en.clone())]);
+            }
+        }
+        for (s, s_en) in &suffixes {
+            let st = token(s);
+            if st == affix {
+                found.insert(vec![("suffix", s_en.clone())]);
+            }
+            // Korean magic names read "<suffix> <prefix> <base>".
+            if let Some(rest) = affix.strip_prefix(st.as_str()) {
+                for (p, p_en) in &prefixes {
+                    if token(p) == rest {
+                        found.insert(vec![("prefix", p_en.clone()), ("suffix", s_en.clone())]);
+                    }
+                }
+            }
+        }
+        if found.len() == 1 { found.into_iter().next().unwrap_or_default() } else { Vec::new() }
+    }
+
+    /// Roll ranges for a non-named item from the bundled roll table: its magic affixes (magic
+    /// items), its base's automods (paladin-shield resists, Amazon skill trees, ...) and the staff
+    /// mods its class can roll (+1-3 to a single class skill). Ranges from different sources that
+    /// land on the same stat add up, since the game shows them as one line.
+    pub fn loose_specs(&self, kind: &str, title: &str, code: &str) -> Vec<Spec> {
+        let rolls = &self.raw.rolls;
+        let Some(base_entry) = self.all_bases.get(code) else {
+            return Vec::new();
+        };
+        let types: BTreeSet<&str> = base_entry.5.iter().map(String::as_str).collect();
+        let fits = |inc: &[String], exc: &[String]| {
+            (inc.is_empty() || inc.iter().any(|t| types.contains(t.as_str()) || (t == "staff" && types.contains("staf"))))
+                && !exc.iter().any(|t| types.contains(t.as_str()))
+        };
+        // One map per source; tiers within a source are alternatives (union of their ranges).
+        let mut sources: Vec<BTreeMap<String, Spec>> = Vec::new();
+        let add = |source: &mut BTreeMap<String, Spec>, m: &(String, i32, i32, String, String)| {
+            source
+                .entry(m.0.clone())
+                .and_modify(|s| {
+                    s.low = s.low.min(m.1);
+                    s.high = s.high.max(m.2);
+                })
+                .or_insert_with(|| Spec { key: m.0.clone(), low: m.1, high: m.2, ko: m.3.clone(), en: m.4.clone() });
+        };
+        if kind == "magic" {
+            for (role, en) in self.magic_affix_names(title, code) {
+                let mut src = BTreeMap::new();
+                for a in rolls.affixes.iter().filter(|a| a.0 == role && a.1 == en && fits(&a.3, &a.4)) {
+                    for m in &a.5 {
+                        add(&mut src, m);
+                    }
+                }
+                sources.push(src);
+            }
+        }
+        // Automods: one tier of the base's group (or none). A rare item's own affixes can add to
+        // the same stats (resists on a paladin shield), so rares only get staff mods below.
+        if let Some(group) = rolls.auto_groups.get(code).filter(|_| kind != "rare") {
+            let tiers: Vec<_> = rolls.affixes.iter().filter(|a| a.0 == "auto" && a.2 == *group).collect();
+            let mut src = BTreeMap::new();
+            for a in &tiers {
+                for m in &a.5 {
+                    add(&mut src, m);
+                }
+            }
+            // A tier without the stat (damage/AR instead of resists) contributes 0.
+            for (k, s) in src.iter_mut() {
+                if tiers.iter().any(|a| !a.5.iter().any(|m| &m.0 == k)) {
+                    s.low = s.low.min(0);
+                }
+            }
+            sources.push(src);
+        }
+        if let Some(class) = types.iter().find_map(|t| rolls.staffmods.get(*t)) {
+            let mut src = BTreeMap::new();
+            for (en, ko, _) in rolls.skills.iter().filter(|s| &s.2 == class) {
+                let m = (format!("skill:{en}"), 1, 3, format!("%+d {ko}"), format!("%+d to {en}"));
+                add(&mut src, &m);
+            }
+            sources.push(src);
+        }
+        let mut out: BTreeMap<String, Spec> = BTreeMap::new();
+        for src in sources {
+            for (k, s) in src {
+                out.entry(k)
+                    .and_modify(|o| {
+                        o.low += s.low;
+                        o.high += s.high;
+                    })
+                    .or_insert(s);
+            }
+        }
+        out.into_values().collect()
     }
 
     pub fn affixes(&self, code: Option<&str>, kind: &str, role: &str) -> Vec<(String, String)> {
@@ -913,6 +1035,8 @@ pub fn match_stat<'a>(line: &str, specs: &'a [Spec]) -> Option<(&'a Spec, Option
         .find_iter(&text)
         .filter_map(|m| m.ok().map(|x| x.as_str().to_string()))
         .collect();
+    // Skill-tree bonuses end in the class restriction; compare them without it.
+    let class_shape = token(&DIGITS_ZERO_RE.replace_all(&CLASS_ONLY_RE.replace(&text, ""), ""));
     let mut scores: BTreeMap<usize, (f64, Option<i32>)> = BTreeMap::new();
 
     for (idx, spec) in specs.iter().enumerate() {
@@ -947,10 +1071,12 @@ pub fn match_stat<'a>(line: &str, specs: &'a [Spec]) -> Option<(&'a Spec, Option
         {
             continue;
         }
+        let class_only = spec.key.starts_with("skill_") || spec.key.starts_with("skill:");
+        let shape = if class_only { &class_shape } else { &shape };
         for form in &forms {
             let (pre, post) = make_pattern(form);
             let label = format!("{pre}{post}");
-            let score = if label == shape {
+            let score = if label == *shape {
                 1.0
             } else {
                 let l_chars: Vec<char> = label.chars().collect();
@@ -959,8 +1085,8 @@ pub fn match_stat<'a>(line: &str, specs: &'a [Spec]) -> Option<(&'a Spec, Option
                 let suffix_eq = l_chars.len() >= 3
                     && s_chars.len() >= 3
                     && l_chars[l_chars.len() - 3..] == s_chars[s_chars.len() - 3..];
-                if has_hangul(&shape) && l_chars.len() >= 4 && (prefix_eq || suffix_eq) {
-                    closeness(&shape, &label)
+                if has_hangul(shape) && l_chars.len() >= 4 && (prefix_eq || suffix_eq) {
+                    closeness(shape, &label)
                 } else {
                     continue;
                 }
@@ -974,6 +1100,10 @@ pub fn match_stat<'a>(line: &str, specs: &'a [Spec]) -> Option<(&'a Spec, Option
                 };
                 if let Some(obs) = observed {
                     if form.contains("-%") && obs < 0 {
+                        observed = Some(-obs);
+                    }
+                    // Sunder penalty "받는 물리 피해 %d%% 증가" is stored as dr < 0 but displayed positive.
+                    if spec.key == "dr" && spec.high < 0 && obs > 0 {
                         observed = Some(-obs);
                     }
                 }

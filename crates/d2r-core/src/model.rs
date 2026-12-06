@@ -108,6 +108,12 @@ pub fn header_candidates(line: &str) -> Vec<String> {
     out
 }
 
+/// A title line holding only the "Renewed"/"Latent" sunder prefix (the name wrapped to the next line).
+fn is_wrapped_title_prefix(line: &str) -> bool {
+    let c = compact(line).to_lowercase();
+    matches!(c.as_str(), "새로워진" | "잠복하는" | "renewed" | "latent")
+}
+
 pub fn title_body(line: &str) -> bool {
     let text = normalized(line);
     TITLE_BODY_RE.is_match(&text)
@@ -366,17 +372,7 @@ impl Dictionary {
                 });
             }
         }
-        let en_runes = [
-            "El", "Eld", "Tir", "Nef", "Eth", "Ith", "Tal", "Ral", "Ort", "Thul", "Amn", "Sol",
-            "Shael", "Dol", "Hel", "Io", "Lum", "Ko", "Fal", "Lem", "Pul", "Um", "Mal", "Ist",
-            "Gul", "Vex", "Ohm", "Lo", "Sur", "Ber", "Jah", "Cham", "Zod",
-        ];
-        let ko_runes = [
-            "엘", "엘드", "티르", "네프", "에드", "아이드", "탈", "랄", "오르트", "주울", "앰",
-            "솔", "샤엘", "돌", "헬", "이오", "룸", "코", "팔", "렘", "풀", "우움", "말",
-            "이스트", "굴", "벡스", "오움", "로", "수르", "베르", "자", "참", "조드",
-        ];
-        for (k, e) in ko_runes.iter().zip(en_runes.iter()) {
+        for (e, k) in crate::market::RUNE_NAMES {
             entries.push(DictEntry {
                 kind: "rune".to_string(),
                 ko: format!("{k} 룬"),
@@ -538,11 +534,29 @@ impl Dictionary {
         title_tones: Option<&IndexMap<String, String>>,
         title_limit: Option<usize>,
     ) -> Item {
-        let lines: Vec<String> = raw
+        let mut lines: Vec<String> = raw
             .lines()
             .map(|s| s.trim_matches(|c: char| matches!(c, ' ' | '\t' | '"' | '\r')).to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        // A wrapped title such as "새로워진" / "추위의 파열" must not resolve to the plain name on the
+        // second line: glue a bare RotW sunder prefix to the following line.
+        let merged_tones: IndexMap<String, String>;
+        let mut title_tones = title_tones;
+        let mut title_limit = title_limit;
+        if let Some(i) = (0..lines.len().min(3)).find(|&i| i + 1 < lines.len() && is_wrapped_title_prefix(&lines[i])) {
+            let (first, second) = (lines[i].clone(), lines.remove(i + 1));
+            lines[i] = format!("{first} {second}");
+            if let Some(tones) = title_tones {
+                let mut m = tones.clone();
+                if let Some(tone) = tones.get(&second).or_else(|| tones.get(&first)) {
+                    m.insert(lines[i].clone(), tone.clone());
+                }
+                merged_tones = m;
+                title_tones = Some(&merged_tones);
+            }
+            title_limit = title_limit.map(|l| if i + 1 < l { l - 1 } else { l });
+        }
         let mut result = Item {
             raw: raw.to_string(),
             ..Item::default()
@@ -924,6 +938,18 @@ impl Dictionary {
                         parsed.insert(i, [label, n.to_string(), unit]);
                     }
                 }
+            }
+        } else if matches!(result.kind.as_str(), "magic" | "base" | "rare") {
+            // Not a named item: grade its lines against the roll table (magic affixes, automods,
+            // staff mods). Only the checks are kept; the parsed rows stay as read.
+            let code = base_code
+                .clone()
+                .or_else(|| self.game.base_code(result.base.split('/').next().unwrap_or("").trim(), false))
+                .or_else(|| if result.kind == "base" { self.game.base_code(&result.ko, false) } else { None });
+            if let Some(code) = code {
+                let spec = self.game.loose_specs(&result.kind, &result.ko, &code);
+                let (_, checks) = self.game.options_with(&lines, &spec);
+                result.option_checks = checks;
             }
         }
 

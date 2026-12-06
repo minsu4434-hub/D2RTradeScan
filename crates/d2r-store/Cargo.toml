@@ -12,3 +12,7 @@ indexmap.workspace = true
 thiserror.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 libloading = "0.9"
+
+# Android apps cannot dlopen the platform-private libsqlite.so; compile SQLite in statically.
+[target.'cfg(target_os = "android")'.dependencies]
+libsqlite3-sys = { version = "0.35", features = ["bundled"] }

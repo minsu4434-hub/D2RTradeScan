@@ -1100,6 +1100,16 @@ pub fn parse_cube_api_items(payload: &Value, observed: &str, completed: bool) ->
                 "passive_cold_pierce".into()
             } else if fko.contains("적의 화염 저항") || mko.contains("적의 화염 저항") {
                 "passive_fire_pierce".into()
+            } else if fko.contains("적 마법 저항") || mko.contains("적 마법 저항") {
+                "passive_mag_pierce".into()
+            } else if fko.contains("적 물리 피해 저항") || mko.contains("적 물리 피해 저항") {
+                "passive_dmg_pierce".into()
+            } else if fko.contains("마법 기술 피해") || mko.contains("마법 기술 피해") {
+                "passive_mag_mastery".into()
+            } else if fko.contains("모든 능력치") || mko.contains("모든 능력치") {
+                "all_stats".into()
+            } else if fko.contains("독 기술 피해") || mko.contains("독 기술 피해") {
+                "passive_pois_mastery".into()
             } else if fko.contains("번개 기술 피해") || mko.contains("번개 기술 피해") {
                 "passive_ltng_mastery".into()
             } else if fko.contains("냉기 기술 피해") || mko.contains("냉기 기술 피해") {

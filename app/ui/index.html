@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>D2R 시세검색 (Rust Edition)</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -15,7 +15,9 @@
       <span class="app-sub">아이템 스샷 인식 · 카오스큐브 / 트레더리 시세 비교 · Rust Native v2.0</span>
     </div>
     <div class="topbar-right">
-      <button id="btn-pin" class="small pin-btn" title="창 항상 위 고정 (듀얼모니터·창모드 D2R 플레이 시 추천)">📌 항상 위</button>
+      <button id="btn-top-camera" class="small mobile-only" title="카메라로 아이템 툴팁 촬영">📷</button>
+      <button id="btn-top-gallery" class="small mobile-only" title="갤러리에서 스크린샷 선택">🖼️</button>
+      <button id="btn-pin" class="small pin-btn desktop-only" title="창 항상 위 고정 (듀얼모니터·창모드 D2R 플레이 시 추천)">📌 항상 위</button>
       <span id="ocr-status-badge" class="ocr-badge" data-tip="C-154">OCR 준비 중…</span>
       <button id="btn-settings" class="small" data-tip="C-150">⚙ 설정</button>
     </div>
@@ -29,7 +31,7 @@
       <span id="strip-item" class="strip-item"></span>
       <span id="strip-sep" class="strip-sep" style="display:none;">│</span>
       <span id="strip-price" class="strip-price" title="클릭하면 [결과] 탭으로 이동"></span>
-      <span id="strip-hint" class="strip-hint">Ctrl+V 스샷 붙여넣기 · Ctrl+F 빠른 이름 검색 · F5 시세 검색</span>
+      <span id="strip-hint" class="strip-hint desktop-only">Ctrl+V 스샷 붙여넣기 · Ctrl+F 빠른 이름 검색 · F5 시세 검색</span>
     </div>
     <div id="strip-progress" class="strip-progress">
       <span id="progress-label" class="progress-label">작업 진행 중…</span>
@@ -69,9 +71,14 @@
               </div>
             </div>
             <input id="file-input" type="file" accept="image/*" style="display:none">
+            <input id="camera-input" type="file" accept="image/*" capture="environment" style="display:none">
+            <div class="row mobile-only mobile-capture-row">
+              <button id="btn-camera" class="primary">📷 사진 촬영</button>
+              <button id="btn-gallery">🖼️ 갤러리 선택</button>
+            </div>
             <div class="row">
-              <button id="btn-open-file" data-tip="C-02">파일 열기</button>
-              <button id="btn-paste" data-tip="C-03">클립보드 붙여넣기</button>
+              <button id="btn-open-file" class="desktop-only" data-tip="C-02">파일 열기</button>
+              <button id="btn-paste" class="desktop-only" data-tip="C-03">클립보드 붙여넣기</button>
               <button id="btn-zoom" data-tip="C-04" disabled>확대</button>
               <button id="btn-crop-ocr" data-tip="C-05" disabled>선택 영역 인식</button>
               <button id="btn-reocr" data-tip="C-21" disabled>다시 인식</button>
@@ -243,8 +250,8 @@
           <span id="res-counts" style="font-size:12px; color:var(--muted); margin-left:6px;" data-tip="C-121"></span>
         </div>
         <div class="row">
-          <span style="font-size:11.5px; color:var(--muted);">행 더블클릭으로 원문 열기</span>
-          <button id="btn-export-csv" class="small" data-tip="C-117" disabled>CSV 내보내기</button>
+          <span id="res-open-hint" style="font-size:11.5px; color:var(--muted);">행 더블클릭으로 원문 열기</span>
+          <button id="btn-export-csv" class="small desktop-only" data-tip="C-117" disabled>CSV 내보내기</button>
         </div>
       </div>
       <div class="table-wrap sunken">
@@ -440,7 +447,7 @@
         </div>
         <div class="row" style="margin-top:6px;">
           <button id="btn-clear-cache" class="small">캐시 비우기</button>
-          <button id="btn-backup-db" class="small">DB 백업 만들기</button>
+          <button id="btn-backup-db" class="small desktop-only">DB 백업 만들기</button>
         </div>
       </fieldset>
     </div>

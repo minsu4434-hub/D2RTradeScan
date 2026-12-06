@@ -4,6 +4,13 @@
 const invoke = window.__TAURI__?.core?.invoke;
 const tauriListen = window.__TAURI__?.event?.listen;
 
+// Mobile (Android WebView): camera/gallery input instead of clipboard/drag-drop, touch crop, no pin.
+// Confirmed again from `cmd_bootstrap().platform`; UA check applies the layout before first paint.
+const IS_MOBILE = /Android|iPhone|iPad/i.test(navigator.userAgent);
+if (IS_MOBILE) document.documentElement.classList.add('is-mobile');
+// Live check (bootstrap may add `is-mobile` later from platform === 'android'); desktop never matches.
+const isMobileUi = () => document.documentElement.classList.contains('is-mobile');
+
 const LABELS = {
   traderie: '트레더리', chaoscube: '카오스큐브',
   all: '전체', both: '둘 다', buy: '구매', sell: '판매',
@@ -43,6 +50,8 @@ const state = {
   lookupSel: -1,
   lookupGen: 0,
   ocrGen: 0,
+  ocrBusy: false,    // one OCR in flight; OCR buttons are disabled meanwhile
+  ocrQueued: null,   // { useCrop } requested while busy (e.g. a new image), run when the current one ends
   lastAppraisal: null,
   lastSummaryPrice: '',
   pinned: false,
@@ -581,6 +590,21 @@ function renderAppraisal(ap) {
       ? `<span class="meter"><span class="meter-fill ${s.pct >= 80 ? 'hi' : s.pct < 45 ? 'lo' : ''}" style="width:${Math.max(0, Math.min(100, s.pct))}%"></span></span>${s.pct}%`
       : '-';
     const gCls = s.missing_required ? 'badge-err' : (s.pct != null && s.pct >= 80 ? 'badge-high' : s.pct != null && s.pct < 45 ? 'badge-low' : 'badge-muted');
+    if (isMobileUi()) {
+      // 2-line block: label + value (range) + grade / meter + impact — no horizontal clipping.
+      return `<tr class="m-row"><td colspan="6"><div class="m-stat">
+        <div class="m-stat-top">
+          <strong class="m-stat-label">${escapeHtml(s.label)}</strong>
+          <span class="m-stat-val">${escapeHtml(s.value_text)}</span>
+          <span class="m-stat-range">(${escapeHtml(s.range_text)})</span>
+          <span class="badge ${gCls} m-push">${escapeHtml(s.grade)}</span>
+        </div>
+        <div class="m-stat-bottom">
+          <span class="m-stat-pct">${pctHtml}</span>
+          <span class="m-stat-impact">${escapeHtml(s.impact)}</span>
+        </div>
+      </div></td></tr>`;
+    }
     return `<tr>
       <td><strong>${escapeHtml(s.label)}</strong></td>
       <td>${escapeHtml(s.value_text)}</td>
@@ -764,11 +788,18 @@ const canvas = $('preview-canvas');
 const ctx = canvas.getContext('2d');
 const dropzone = $('dropzone');
 
-function drawPreview() {
+// Canvas backing size is set only when the image changes (resizing reallocates/clears the whole
+// buffer, which per drag frame is expensive for large photos).
+function sizeCanvasToImage() {
   const img = state.imageEl;
   if (!img) return;
   canvas.width = img.naturalWidth;
   canvas.height = img.naturalHeight;
+}
+
+function drawPreview() {
+  const img = state.imageEl;
+  if (!img) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(img, 0, 0);
   if (state.crop) {
@@ -794,16 +825,14 @@ function canvasPoint(e) {
   };
 }
 
-canvas.addEventListener('mousedown', (e) => {
-  if (!state.imageEl || e.button !== 0) return;
+function beginCrop(e) {
   state.dragStart = canvasPoint(e);
   state.crop = null;
   $('btn-crop-ocr').disabled = true;
   drawPreview();
-});
+}
 
-canvas.addEventListener('mousemove', (e) => {
-  if (!state.dragStart) return;
+function moveCrop(e) {
   const p = canvasPoint(e);
   state.crop = {
     x1: Math.min(state.dragStart.x, p.x),
@@ -812,19 +841,46 @@ canvas.addEventListener('mousemove', (e) => {
     y2: Math.max(state.dragStart.y, p.y),
   };
   drawPreview();
+}
+
+canvas.addEventListener('mousedown', (e) => {
+  if (!state.imageEl || e.button !== 0) return;
+  beginCrop(e);
 });
 
-window.addEventListener('mouseup', () => {
+canvas.addEventListener('mousemove', (e) => {
+  if (!state.dragStart) return;
+  moveCrop(e);
+});
+
+window.addEventListener('mouseup', endCrop);
+
+// Touch: one-finger drag on the preview selects the crop region (Touch has clientX/clientY like MouseEvent).
+// While zoomed, touch pans the scroll area instead (CSS `touch-action: pan-x pan-y`); "맞춤" to select again.
+canvas.addEventListener('touchstart', (e) => {
+  if (!state.imageEl || e.touches.length !== 1 || state.zoomed) return;
+  e.preventDefault();
+  beginCrop(e.touches[0]);
+}, { passive: false });
+canvas.addEventListener('touchmove', (e) => {
+  if (!state.dragStart || e.touches.length !== 1) return;
+  e.preventDefault();
+  moveCrop(e.touches[0]);
+}, { passive: false });
+canvas.addEventListener('touchend', endCrop);
+canvas.addEventListener('touchcancel', endCrop);
+
+function endCrop() {
   if (!state.dragStart) return;
   state.dragStart = null;
   if (state.crop && (state.crop.x2 - state.crop.x1) >= 8 && (state.crop.y2 - state.crop.y1) >= 8) {
-    $('btn-crop-ocr').disabled = false;
+    $('btn-crop-ocr').disabled = state.ocrBusy;
   } else {
     state.crop = null;
     $('btn-crop-ocr').disabled = true;
     drawPreview();
   }
-});
+}
 
 async function loadImageBytesAndOcr(bytes, autoOcr = true) {
   const gen = ++state.ocrGen;
@@ -842,8 +898,9 @@ async function loadImageBytesAndOcr(bytes, autoOcr = true) {
     $('canvas-scroll').classList.add('visible');
     canvas.style.display = 'block';
     $('btn-zoom').disabled = false;
-    $('btn-reocr').disabled = false;
+    $('btn-reocr').disabled = state.ocrBusy;
     $('btn-clear-img').disabled = false;
+    sizeCanvasToImage();
     drawPreview();
     if (autoOcr) await runOcr(false);
   };
@@ -855,8 +912,30 @@ async function loadImageBytesAndOcr(bytes, autoOcr = true) {
   img.src = url;
 }
 
+function setOcrBusy(busy) {
+  state.ocrBusy = busy;
+  const c = state.crop;
+  $('btn-reocr').disabled = busy || !state.imageBytes;
+  $('btn-crop-ocr').disabled = busy || !state.imageBytes || !c || (c.x2 - c.x1) < 8 || (c.y2 - c.y1) < 8;
+}
+
+// Android's IPC turns a Uint8Array body into a JSON number array (~3.6× + per-byte objects); send base64.
+function bytesToDataUrl(bytes) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(r.error || new Error('이미지 인코딩 실패'));
+    r.readAsDataURL(new Blob([bytes]));
+  });
+}
+
 async function runOcr(useCrop) {
   if (!state.imageBytes || !invoke) return;
+  if (state.ocrBusy) {
+    state.ocrQueued = { useCrop };
+    return;
+  }
+  setOcrBusy(true);
   const gen = ++state.ocrGen;
   const startRev = state.itemRev;
   const msg = useCrop ? '📷 선택 영역 OCR 분석 중… (PP-OCRv5)' : '📷 스크린샷 OCR 분석 중… (PP-OCRv5)';
@@ -868,11 +947,17 @@ async function runOcr(useCrop) {
     const langs = [];
     if (state.settings?.ko !== false) langs.push('ko');
     if (state.settings?.en !== false) langs.push('en');
-    const headers = { 'x-d2r-langs': (langs.length ? langs : ['ko', 'en']).join(',') };
-    if (useCrop && state.crop) {
-      headers['x-d2r-crop'] = `${state.crop.x1},${state.crop.y1},${state.crop.x2},${state.crop.y2}`;
+    const crop = useCrop && state.crop ? { ...state.crop } : null;
+    let res;
+    if (IS_MOBILE) {
+      const data = await bytesToDataUrl(state.imageBytes);
+      if (gen !== state.ocrGen) return;
+      res = await invoke('cmd_ocr_base64', { data, crop, langs: langs.length ? langs : ['ko', 'en'] });
+    } else {
+      const headers = { 'x-d2r-langs': (langs.length ? langs : ['ko', 'en']).join(',') };
+      if (crop) headers['x-d2r-crop'] = `${crop.x1},${crop.y1},${crop.x2},${crop.y2}`;
+      res = await invoke('cmd_ocr_bytes', state.imageBytes, { headers });
     }
-    const res = await invoke('cmd_ocr_bytes', state.imageBytes, { headers });
     if (gen !== state.ocrGen || startRev !== state.itemRev) return;
     bumpItemRev(true);
     writeItemToForm(res.item, res.warnings);
@@ -888,6 +973,40 @@ async function runOcr(useCrop) {
   } finally {
     if (state.ocrProgressId === progId) state.ocrProgressId = 0;
     stopProgress(progId);
+    setOcrBusy(false);
+    const queued = state.ocrQueued;
+    state.ocrQueued = null;
+    if (queued && state.imageBytes) runOcr(queued.useCrop);
+  }
+}
+
+// Mobile camera/gallery photos (often 12MP+): decode via <img> (applies EXIF orientation like the preview),
+// cap the long side and re-encode as JPEG, so IPC, preview canvas and the Rust decode stay small.
+const MOBILE_MAX_SIDE = 1920;
+async function shrinkPhotoForMobile(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    const scale = Math.min(1, MOBILE_MAX_SIDE / Math.max(w, h));
+    if (scale >= 1) return new Uint8Array(await file.arrayBuffer()); // Rust applies EXIF itself
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * scale));
+    c.height = Math.max(1, Math.round(h * scale));
+    const cx = c.getContext('2d');
+    cx.imageSmoothingQuality = 'high';
+    cx.drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/jpeg', 0.92));
+    c.width = c.height = 0;
+    if (!blob) return new Uint8Array(await file.arrayBuffer());
+    return new Uint8Array(await blob.arrayBuffer());
+  } catch {
+    return new Uint8Array(await file.arrayBuffer());
+  } finally {
+    URL.revokeObjectURL(url);
   }
 }
 
@@ -895,13 +1014,24 @@ $('btn-open-file').addEventListener('click', () => $('file-input').click());
 dropzone.addEventListener('click', (e) => {
   if (!state.imageEl && e.target === dropzone) $('file-input').click();
 });
-$('file-input').addEventListener('change', async (e) => {
+async function onImageInputChange(e) {
   const file = e.target.files?.[0];
   if (!file) return;
-  const buf = new Uint8Array(await file.arrayBuffer());
   e.target.value = '';
+  switchTab('search');
+  if (IS_MOBILE) setStatus('📷 사진 준비 중…');
+  const buf = IS_MOBILE ? await shrinkPhotoForMobile(file) : new Uint8Array(await file.arrayBuffer());
   await loadImageBytesAndOcr(buf, true);
-});
+}
+$('file-input').addEventListener('change', onImageInputChange);
+// Mobile: `capture="environment"` opens the rear camera; the gallery uses the plain image picker.
+$('camera-input').addEventListener('change', onImageInputChange);
+for (const id of ['btn-camera', 'btn-top-camera']) {
+  $(id).addEventListener('click', () => $('camera-input').click());
+}
+for (const id of ['btn-gallery', 'btn-top-gallery']) {
+  $(id).addEventListener('click', () => $('file-input').click());
+}
 
 // Enable drag-and-drop anywhere on the window (not only inside the small dropzone box)
 window.addEventListener('dragover', (e) => {
@@ -963,6 +1093,7 @@ $('btn-zoom').addEventListener('click', () => {
   state.zoomed = !state.zoomed;
   canvas.classList.toggle('zoomed', state.zoomed);
   $('btn-zoom').textContent = state.zoomed ? '맞춤' : '확대';
+  if (IS_MOBILE && state.zoomed) setStatus('확대 중: 손가락으로 이동합니다. 영역 선택은 "맞춤" 상태에서 하세요.');
 });
 $('btn-crop-ocr').addEventListener('click', () => runOcr(true));
 $('btn-reocr').addEventListener('click', () => runOcr(false));
@@ -976,6 +1107,7 @@ $('btn-clear-img').addEventListener('click', () => {
   state.imageBytes = null;
   state.imageEl = null;
   state.crop = null;
+  state.ocrQueued = null;
   canvas.style.display = 'none';
   $('canvas-scroll').classList.remove('visible');
   $('dropzone-hint').style.display = 'block';
@@ -1085,9 +1217,32 @@ $('btn-open-browser').addEventListener('click', async () => {
 
 // ── Results Rendering ───────────────────────────────────────────────────────
 
+// Mobile only: exchange shortcut cards start collapsed behind a one-line summary toggle.
+let siteCardsOpen = false;
+
+function collapseSiteCardsForMobile(wrap, summaryParts) {
+  const body = document.createElement('div');
+  body.className = 'site-cards-body';
+  while (wrap.firstChild) body.appendChild(wrap.firstChild);
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'site-toggle';
+  toggle.innerHTML = `<span class="site-toggle-sum">${escapeHtml(summaryParts.join(' · '))}</span>`
+    + '<span class="site-toggle-act">거래소 바로가기 <span class="site-toggle-arrow">▾</span></span>';
+  const apply = () => {
+    wrap.classList.toggle('collapsed', !siteCardsOpen);
+    toggle.setAttribute('aria-expanded', String(siteCardsOpen));
+  };
+  toggle.addEventListener('click', () => { siteCardsOpen = !siteCardsOpen; apply(); });
+  wrap.append(toggle, body);
+  apply();
+}
+
 function renderSiteCards() {
   const wrap = $('res-site-cards');
   wrap.innerHTML = '';
+  wrap.classList.remove('collapsed');
+  const summaryParts = [];
   for (const siteKey of ['chaoscube', 'traderie']) {
     const st = state.statuses[siteKey];
     const links = state.links[siteKey] || [];
@@ -1133,7 +1288,9 @@ function renderSiteCards() {
       linkRow.appendChild(btn);
     });
     wrap.appendChild(card);
+    summaryParts.push(`${LABELS[siteKey] || siteKey} ${!st ? '링크' : statusCode === 'ok' ? `${st.result_count ?? 0}건` : stText}`);
   }
+  if (isMobileUi() && wrap.children.length) collapseSiteCardsForMobile(wrap, summaryParts);
 }
 
 function listingStamp(r) {
@@ -1221,6 +1378,7 @@ function renderResultsTable() {
   const wantPlat = $('f-platform').value;
 
   tbody.innerHTML = '';
+  const mobile = isMobileUi();
   rows.forEach(({ listing: r, score }) => {
     const sim = score?.similarity;
     let simHtml = '';
@@ -1246,6 +1404,29 @@ function renderResultsTable() {
     const rawTime = listingStamp(r);
     const localTime = formatLocalStamp(rawTime);
     const relTime = formatRelativeTime(rawTime);
+
+    if (mobile) {
+      // Card: [site][side][cond] ··· time / price + similarity / title + key rolls. Single tap opens.
+      const siteCls = r.site === 'chaoscube' ? 'm-site-cc' : r.site === 'traderie' ? 'm-site-tr' : '';
+      const card = document.createElement('tr');
+      card.className = 'm-row m-listing';
+      card.innerHTML = `<td colspan="7"><div class="m-card">
+        <div class="m-card-top">
+          <span class="m-site ${siteCls}">${escapeHtml(LABELS[r.site] || r.site)}</span>
+          <span class="m-side">${escapeHtml(sideText)}</span>
+          <span class="cond-chip ${condDiff ? 'diff' : ''}">${escapeHtml(condText)}</span>
+          <span class="m-time m-push" title="${escapeHtml(localTime)}">${escapeHtml(relTime)}</span>
+        </div>
+        <div class="m-card-mid">
+          <span class="m-price">${escapeHtml(priceMain)}${curTag}</span>
+          ${simHtml}
+        </div>
+        <div class="m-card-title"><strong>${escapeHtml(r.title)}</strong>${noteLine}${tierWarn}${rollLine}</div>
+      </div></td>`;
+      card.addEventListener('click', () => invoke?.('cmd_open_url', { url: r.url }));
+      tbody.appendChild(card);
+      return;
+    }
 
     const tr = document.createElement('tr');
     tr.title = '더블클릭하면 원문 링크를 브라우저에서 엽니다';
@@ -1695,10 +1876,24 @@ window.addEventListener('keydown', (e) => {
 
 // ── Bootstrap on Load ───────────────────────────────────────────────────────
 
+function applyMobileHints() {
+  const hint = $('dropzone-hint');
+  hint.querySelector('strong').textContent = '📷 사진 촬영 또는 🖼️ 갤러리 선택';
+  hint.querySelector('span').innerHTML = '게임 화면의 아이템 툴팁을 정면에서 크게 찍어 주세요<br>미리보기를 손가락으로 드래그하면 툴팁 영역만 잘라 인식합니다';
+  $('res-open-hint').textContent = '항목을 탭하여 원문 열기';
+  // Short tab labels so all five tabs fit a phone width (first text node only; pills stay).
+  const shortTabs = { appraisal: '판별 ', runs: '기록' };
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    const label = shortTabs[btn.dataset.tab];
+    if (label && btn.firstChild?.nodeType === Node.TEXT_NODE) btn.firstChild.nodeValue = label;
+  });
+}
+
 async function bootstrap() {
   loadFilterPrefs();
+  if (IS_MOBILE) applyMobileHints();
   try {
-    if (localStorage.getItem('d2r_pinned') === '1') {
+    if (!IS_MOBILE && localStorage.getItem('d2r_pinned') === '1') {
       await applyPinState(true);
     }
   } catch {}
@@ -1708,6 +1903,10 @@ async function bootstrap() {
   }
   try {
     const data = await invoke('cmd_bootstrap');
+    if (data.platform === 'android' && !isMobileUi()) {
+      document.documentElement.classList.add('is-mobile');
+      applyMobileHints();
+    }
     state.settings = data.settings;
     state.tooltips = data.tooltips || {};
     state.optionsCatalog = data.options_catalog || [];
@@ -1742,13 +1941,15 @@ async function bootstrap() {
 
     if (!updateOcrBadge(data)) {
       let tries = 0;
+      // Phones need longer to load the PP-OCRv5 models on first launch.
+      const maxTries = IS_MOBILE ? 90 : 20;
       const poll = setInterval(async () => {
         tries++;
         try {
           const d2 = await invoke('cmd_bootstrap');
-          if (updateOcrBadge(d2) || tries >= 20) clearInterval(poll);
+          if (updateOcrBadge(d2) || tries >= maxTries) clearInterval(poll);
         } catch {
-          if (tries >= 20) clearInterval(poll);
+          if (tries >= maxTries) clearInterval(poll);
         }
       }, 400);
     }
@@ -1765,7 +1966,9 @@ async function bootstrap() {
         updateProgress(`${icon} ${siteTag}${p.message}`, p.pct, p.job_id);
       }).catch(() => {});
     }
-    setStatus('준비 완료 · Ctrl+V로 스크린샷을 붙여넣거나 아이템 이름을 검색하세요.');
+    setStatus(IS_MOBILE
+      ? '준비 완료 · 📷 사진 촬영 / 🖼️ 갤러리 선택 또는 아이템 이름을 검색하세요.'
+      : '준비 완료 · Ctrl+V로 스크린샷을 붙여넣거나 아이템 이름을 검색하세요.');
   } catch (e) {
     setStatus(`초기화 오류: ${e}`);
   }

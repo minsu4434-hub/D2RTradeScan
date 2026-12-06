@@ -79,7 +79,8 @@ type FnBackupStep = unsafe extern "C" fn(*mut sqlite3_backup, c_int) -> c_int;
 type FnBackupFinish = unsafe extern "C" fn(*mut sqlite3_backup) -> c_int;
 
 struct SqliteApi {
-    _lib: Library,
+    /// `None` when SQLite is statically linked (Android).
+    _lib: Option<Library>,
     open_v2: FnOpenV2,
     close_v2: FnCloseV2,
     busy_timeout: FnBusyTimeout,
@@ -108,6 +109,64 @@ struct SqliteApi {
 
 static API: OnceLock<Result<SqliteApi, String>> = OnceLock::new();
 
+
+/// Builds `SqliteApi` by resolving every symbol through `$sym!(name, FnType)`.
+macro_rules! sqlite_api {
+    ($sym:ident, $lib:expr) => {
+        SqliteApi {
+            open_v2: $sym!(sqlite3_open_v2, FnOpenV2),
+            close_v2: $sym!(sqlite3_close_v2, FnCloseV2),
+            busy_timeout: $sym!(sqlite3_busy_timeout, FnBusyTimeout),
+            exec: $sym!(sqlite3_exec, FnExec),
+            free: $sym!(sqlite3_free, FnFree),
+            errmsg: $sym!(sqlite3_errmsg, FnErrmsg),
+            prepare_v2: $sym!(sqlite3_prepare_v2, FnPrepareV2),
+            step: $sym!(sqlite3_step, FnStep),
+            reset: $sym!(sqlite3_reset, FnReset),
+            clear_bindings: $sym!(sqlite3_clear_bindings, FnClearBindings),
+            finalize: $sym!(sqlite3_finalize, FnFinalize),
+            bind_text: $sym!(sqlite3_bind_text, FnBindText),
+            bind_int64: $sym!(sqlite3_bind_int64, FnBindInt64),
+            bind_double: $sym!(sqlite3_bind_double, FnBindDouble),
+            bind_null: $sym!(sqlite3_bind_null, FnBindNull),
+            column_type: $sym!(sqlite3_column_type, FnColumnType),
+            column_text: $sym!(sqlite3_column_text, FnColumnText),
+            column_bytes: $sym!(sqlite3_column_bytes, FnColumnBytes),
+            column_int64: $sym!(sqlite3_column_int64, FnColumnInt64),
+            column_double: $sym!(sqlite3_column_double, FnColumnDouble),
+            last_insert_rowid: $sym!(sqlite3_last_insert_rowid, FnLastInsertRowid),
+            backup_init: $sym!(sqlite3_backup_init, FnBackupInit),
+            backup_step: $sym!(sqlite3_backup_step, FnBackupStep),
+            backup_finish: $sym!(sqlite3_backup_finish, FnBackupFinish),
+            _lib: $lib,
+        }
+    };
+}
+
+/// Android: SQLite is compiled in statically (`libsqlite3-sys`, bundled) because apps may not
+/// `dlopen` the platform-private `libsqlite.so` (Android 7+ linker namespaces).
+#[cfg(target_os = "android")]
+mod linked {
+    pub use libsqlite3_sys::*;
+    // Present in the bundled static library but missing from libsqlite3-sys' pregenerated bindings.
+    unsafe extern "C" {
+        pub fn sqlite3_close_v2(db: *mut libsqlite3_sys::sqlite3) -> std::ffi::c_int;
+    }
+}
+
+#[cfg(target_os = "android")]
+fn load_api() -> Result<&'static SqliteApi, SqliteError> {
+    macro_rules! sym {
+        ($name:ident, $ty:ty) => {
+            // SAFETY: our FFI signatures are ABI-identical to the bundled sqlite3 C prototypes.
+            unsafe { std::mem::transmute::<*const (), $ty>(linked::$name as *const ()) }
+        };
+    }
+    let res = API.get_or_init(|| Ok(sqlite_api!(sym, None)));
+    res.as_ref().map_err(|e| SqliteError::Load(e.clone()))
+}
+
+#[cfg(not(target_os = "android"))]
 fn load_api() -> Result<&'static SqliteApi, SqliteError> {
     let res = API.get_or_init(|| unsafe {
         let mut candidates: Vec<std::path::PathBuf> = Vec::new();
@@ -142,41 +201,16 @@ fn load_api() -> Result<&'static SqliteApi, SqliteError> {
         let lib = loaded.ok_or(last_err)?;
 
         macro_rules! sym {
-            ($name:literal, $ty:ty) => {{
+            ($name:ident, $ty:ty) => {{
+                let name = concat!(stringify!($name), "\0").as_bytes();
                 let s: libloading::Symbol<$ty> = lib
-                    .get($name)
-                    .map_err(|e| format!("missing symbol {:?}: {e}", std::str::from_utf8($name)))?;
+                    .get(name)
+                    .map_err(|e| format!("missing symbol {:?}: {e}", std::str::from_utf8(name)))?;
                 *s
             }};
         }
 
-        Ok(SqliteApi {
-            open_v2: sym!(b"sqlite3_open_v2\0", FnOpenV2),
-            close_v2: sym!(b"sqlite3_close_v2\0", FnCloseV2),
-            busy_timeout: sym!(b"sqlite3_busy_timeout\0", FnBusyTimeout),
-            exec: sym!(b"sqlite3_exec\0", FnExec),
-            free: sym!(b"sqlite3_free\0", FnFree),
-            errmsg: sym!(b"sqlite3_errmsg\0", FnErrmsg),
-            prepare_v2: sym!(b"sqlite3_prepare_v2\0", FnPrepareV2),
-            step: sym!(b"sqlite3_step\0", FnStep),
-            reset: sym!(b"sqlite3_reset\0", FnReset),
-            clear_bindings: sym!(b"sqlite3_clear_bindings\0", FnClearBindings),
-            finalize: sym!(b"sqlite3_finalize\0", FnFinalize),
-            bind_text: sym!(b"sqlite3_bind_text\0", FnBindText),
-            bind_int64: sym!(b"sqlite3_bind_int64\0", FnBindInt64),
-            bind_double: sym!(b"sqlite3_bind_double\0", FnBindDouble),
-            bind_null: sym!(b"sqlite3_bind_null\0", FnBindNull),
-            column_type: sym!(b"sqlite3_column_type\0", FnColumnType),
-            column_text: sym!(b"sqlite3_column_text\0", FnColumnText),
-            column_bytes: sym!(b"sqlite3_column_bytes\0", FnColumnBytes),
-            column_int64: sym!(b"sqlite3_column_int64\0", FnColumnInt64),
-            column_double: sym!(b"sqlite3_column_double\0", FnColumnDouble),
-            last_insert_rowid: sym!(b"sqlite3_last_insert_rowid\0", FnLastInsertRowid),
-            backup_init: sym!(b"sqlite3_backup_init\0", FnBackupInit),
-            backup_step: sym!(b"sqlite3_backup_step\0", FnBackupStep),
-            backup_finish: sym!(b"sqlite3_backup_finish\0", FnBackupFinish),
-            _lib: lib,
-        })
+        Ok(sqlite_api!(sym, Some(lib)))
     });
     res.as_ref().map_err(|e| SqliteError::Load(e.clone()))
 }

@@ -1,6 +1,11 @@
 //! Trade search orchestration (`Engine`) for ChaosCube, Traderie (opt-in), and Inven links (ports `sites.py`).
 
 pub mod chaoscube;
+#[cfg(windows)]
+pub mod http_win;
+/// Non-Windows (Android) transport: same API as `http_win`, backed by reqwest + rustls.
+#[cfg(not(windows))]
+#[path = "http_reqwest.rs"]
 pub mod http_win;
 pub mod traderie;
 
@@ -1260,6 +1265,37 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         let bundle = DataBundle::load_from_dir(root.join("data")).expect("load data");
         Dictionary::from_bundle(&bundle)
+    }
+
+    #[test]
+    fn chaoscube_maps_rotw_jewel_pierce_and_mastery_options() {
+        let opt = |name: &str, v: f64| {
+            serde_json::json!({
+                "on_sales_item_option_filter_name_ko": name,
+                "on_sales_item_option_modifier_name_ko": name,
+                "on_sales_item_option_is_fixed_value": false,
+                "on_sales_item_option_values": [{"item_option_value_number_value": v, "item_option_value_range_value": format!("{name} {v}")}]
+            })
+        };
+        let payload = serde_json::json!({"rval": {"totalCount": 1, "data": [{
+            "id": 1, "onSalesBasicStatus": "IN_PROGRESS_SALE", "onSaleMarketType": "SELLOFF", "amount": 1000,
+            "onSalesItemBasicNameKo": "감시자의 빛", "onSalesItemBasicNameEn": "Guardian's Light",
+            "onSalesItemBasicNameBaseKo": "주얼", "onSalesItemBasicNameBaseEn": "Jewel",
+            "onSalesItemBasicItemRarityType": "UNIQUE", "d2REXLadderType": "LADDER",
+            "d2REXGameModeType": "SOFTCORE", "d2REXPlatformType": "PC", "createDate": "2026-12-03T01:00:00Z",
+            "onSalesItemOptions": [
+                opt("마법 기술 피해", 7.0), opt("적 마법 저항", -8.0),
+                opt("적 물리 피해 저항", -9.0), opt("독 기술 피해", 6.0), opt("모든 능력치", 6.0)
+            ]
+        }]}});
+        let (rows, _) = chaoscube::parse_cube_api_items(&payload, "2026-12-05", false).expect("parse");
+        let o = &rows[0].options;
+        assert_eq!(o.get("passive_mag_mastery").and_then(|v| v.as_f64()), Some(7.0), "{o:?}");
+        assert_eq!(o.get("passive_mag_pierce").and_then(|v| v.as_f64()), Some(-8.0), "{o:?}");
+        assert_eq!(o.get("passive_dmg_pierce").and_then(|v| v.as_f64()), Some(-9.0), "{o:?}");
+        assert_eq!(o.get("passive_pois_mastery").and_then(|v| v.as_f64()), Some(6.0), "{o:?}");
+        assert_eq!(o.get("all_stats").and_then(|v| v.as_f64()), Some(6.0), "{o:?}");
+        assert!(!o.contains_key("dmg"), "{o:?}");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Pure-Rust Pillow/OpenCV-compatible image preprocessing using `image` and SIMD `fast_image_resize`.
 
 use fast_image_resize as fir;
-use image::{GrayImage, ImageReader, Rgb, RgbImage};
+use image::{DynamicImage, GrayImage, ImageDecoder, ImageReader, Rgb, RgbImage};
 use std::io::Cursor;
 use std::path::Path;
 use thiserror::Error;
@@ -29,9 +29,14 @@ pub fn decode_rgb_bytes(bytes: &[u8]) -> Result<RgbImage, ImageErr> {
     if (w as u64) * (h as u64) > MAX_PIXELS {
         return Err(ImageErr::TooLarge);
     }
-    let dyn_img = ImageReader::new(Cursor::new(bytes))
+    // Camera photos store rotation in EXIF; apply it so Rust sees the same upright image as the
+    // WebView preview (crop coordinates come from that preview).
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()?
-        .decode()?;
+        .into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut dyn_img = DynamicImage::from_decoder(decoder)?;
+    dyn_img.apply_orientation(orientation);
     Ok(dyn_img.to_rgb8())
 }
 
@@ -425,5 +430,37 @@ pub fn sample_region_tone(original: &RgbImage, boxes: &[(f64, f64, f64, f64)], i
         tone.to_string()
     } else {
         String::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// JPEG with an EXIF APP1 segment carrying Orientation=6 (rotate 90° CW), like a portrait phone photo.
+    fn jpeg_with_orientation(w: u32, h: u32, orientation: u8) -> Vec<u8> {
+        let img = RgbImage::from_pixel(w, h, Rgb([200, 30, 30]));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&img).unwrap();
+        let mut tiff = b"II*\0\x08\0\0\0\x01\0".to_vec();
+        tiff.extend_from_slice(&[0x12, 0x01, 0x03, 0x00, 0x01, 0, 0, 0, orientation, 0, 0, 0]);
+        tiff.extend_from_slice(&[0, 0, 0, 0]);
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        let len = (app1.len() + 2) as u16;
+        let mut out = jpeg[..2].to_vec();
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    #[test]
+    fn decode_applies_exif_orientation() {
+        let rgb = decode_rgb_bytes(&jpeg_with_orientation(40, 16, 6)).unwrap();
+        assert_eq!((rgb.width(), rgb.height()), (16, 40));
+        let rgb = decode_rgb_bytes(&jpeg_with_orientation(40, 16, 1)).unwrap();
+        assert_eq!((rgb.width(), rgb.height()), (40, 16));
     }
 }

@@ -46,6 +46,16 @@ pub struct OcrLine {
 
 static ORT_ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
 
+/// File name of the dynamically loaded ONNX Runtime library for the current platform.
+#[cfg(windows)]
+pub const ORT_LIB_NAME: &str = "onnxruntime.dll";
+/// File name of the dynamically loaded ONNX Runtime library for the current platform.
+/// On Android it ships in the APK's `lib/arm64-v8a/` and is resolved by soname via `dlopen`.
+#[cfg(not(windows))]
+pub const ORT_LIB_NAME: &str = "libonnxruntime.so";
+
+/// Loads ONNX Runtime from `dll_path`. Absolute/relative paths are canonicalized; a bare file name
+/// that does not exist on disk (Android: `libonnxruntime.so`) is passed to the loader as-is.
 pub fn init_ort_from_dll(dll_path: impl AsRef<Path>) -> Result<Environment> {
     let p = dll_path.as_ref().to_path_buf();
     let res = ORT_ENV.get_or_init(|| {

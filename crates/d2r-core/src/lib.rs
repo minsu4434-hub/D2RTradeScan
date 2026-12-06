@@ -2,6 +2,7 @@
 
 pub mod appraisal;
 pub mod game_data;
+pub mod market;
 pub mod model;
 pub mod pricing;
 pub mod text;

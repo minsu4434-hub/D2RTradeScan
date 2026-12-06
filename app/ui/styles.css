@@ -252,11 +252,11 @@ legend {
 .dropzone-hint span { font-size: 12px; color: #bbb; }
 #preview-canvas {
   display: none; max-width: 100%; max-height: 100%; cursor: crosshair;
+  margin: auto;  /* centers when it fits, but keeps the top-left reachable when zoomed (overflow) */
 }
 #preview-canvas.zoomed { max-width: none; max-height: none; }
 .canvas-scroll {
   width: 100%; height: 100%; overflow: auto; display: none;
-  align-items: center; justify-content: center;
 }
 .canvas-scroll.visible { display: flex; }
 
@@ -461,3 +461,168 @@ tbody tr.selected { background: #cfe0fc; }
 .cond-chip.diff { background: var(--amber-bg); color: var(--amber); border-color: #e0a800; }
 #res-tbody tr { cursor: pointer; }
 .empty-msg { padding: 28px; text-align: center; color: var(--muted); font-size: 12.5px; }
+
+/* ── Platform toggles (desktop is unaffected: .mobile-only elements stay hidden) ── */
+html:not(.is-mobile) .mobile-only { display: none !important; }
+html.is-mobile .desktop-only { display: none !important; }
+html.is-mobile #preview-canvas { touch-action: none; }
+html.is-mobile #preview-canvas.zoomed { touch-action: pan-x pan-y; cursor: grab; }
+.mobile-capture-row button { flex: 1; min-height: 44px; font-size: 14px; font-weight: 700; }
+
+/* ── Mobile portrait layout ── */
+@media (max-width: 768px) {
+  html, body { font-size: 13.5px; }
+  .app-shell { height: 100vh; height: 100dvh; }
+  input, select, textarea { font-size: 14px; }  /* ≥14px avoids WebView zoom-on-focus */
+  button { min-height: 36px; padding-left: 10px; padding-right: 10px; }
+  button.small { min-height: 32px; }
+
+  .topbar { padding: 5px 8px; gap: 6px; }
+  .app-sub { display: none; }
+  .topbar-right { gap: 4px; }
+  .topbar-right button.small { font-size: 15px; padding: 0 8px; }
+
+  .live-strip { min-height: 30px; }
+  .strip-price { max-width: 50%; }
+
+  .tabbar {
+    overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap;
+    padding: 4px 4px 0 4px; scrollbar-width: none;
+  }
+  .tabbar::-webkit-scrollbar { display: none; }
+  .tab-btn { padding: 6px 10px; white-space: nowrap; flex: 0 0 auto; }
+  .tab-btn small { display: none; }
+
+  .tab-body { margin: 0 2px 2px 2px; padding: 6px; }
+  .tab-pane { -webkit-overflow-scrolling: touch; }
+
+  /* Search tab: stack screenshot input above the item form; the page scrolls instead of the columns. */
+  .search-grid { grid-template-columns: 1fr; flex: none; }
+  .search-left, .search-right { min-height: 0; overflow: visible; }
+  .dropzone { min-height: 200px; max-height: 46vh; flex: none; }
+  .search-left fieldset { flex: none !important; }
+
+  .form-grid { grid-template-columns: 68px 1fr; gap: 6px; }
+  .form-grid label { text-align: left; }
+  .form-grid input[type="text"], .form-grid select { width: 100%; }
+
+  .row { gap: 5px; }
+  .row > button { flex: 1 1 auto; }
+  .lookup-wrap { min-width: 0; }
+
+  .table-wrap { max-height: none !important; -webkit-overflow-scrolling: touch; }
+  table { font-size: 12.5px; }
+  th, td { padding: 5px 6px; }
+
+  .search-actions { padding: 6px 0 2px 0; }
+  .search-actions button { min-height: 44px; }
+
+  .modal-win { width: 96vw; max-width: 96vw; max-height: 92vh; }
+  .modal-foot button { min-height: 40px; }
+
+  .statusbar { flex-wrap: wrap; font-size: 12px; }
+  #status-main { min-width: 0 !important; flex: 1 1 100%; }
+  .status-help, #status-ver { display: none; }
+  #floating-tip { display: none !important; }
+}
+
+/* ── Mobile (Android WebView) refinements — scoped to html.is-mobile so desktop stays untouched ── */
+/* Safe areas: edge-to-edge Android draws under the status bar / gesture bar (needs viewport-fit=cover). */
+html.is-mobile .topbar {
+  padding-top: calc(5px + env(safe-area-inset-top, 0px));
+  padding-left: calc(8px + env(safe-area-inset-left, 0px));
+  padding-right: calc(8px + env(safe-area-inset-right, 0px));
+}
+html.is-mobile .statusbar {
+  padding-bottom: calc(3px + env(safe-area-inset-bottom, 0px));
+  padding-left: calc(8px + env(safe-area-inset-left, 0px));
+  padding-right: calc(8px + env(safe-area-inset-right, 0px));
+}
+
+/* Tab bar: five short labels share the phone width; scroll stays as a fallback for very narrow screens. */
+html.is-mobile .tabbar { gap: 1px; padding-left: 3px; padding-right: 3px; }
+html.is-mobile .tab-btn {
+  flex: 1 1 auto; padding-left: 4px; padding-right: 4px;
+  font-size: 13px; text-align: center; min-height: 34px;
+}
+html.is-mobile .tab-pill { margin-left: 3px; padding: 0 4px; font-size: 10.5px; }
+
+/* Results / appraisal panes: the pane scrolls as a page; nothing gets squeezed into an inner scroller. */
+html.is-mobile #pane-results > *,
+html.is-mobile #pane-appraisal > * { flex-shrink: 0; }
+html.is-mobile #pane-appraisal fieldset { flex: none !important; }
+html.is-mobile #pane-results .table-wrap,
+html.is-mobile #pane-appraisal .table-wrap {
+  flex: none; min-height: 0; max-height: none; overflow: visible;
+  background: transparent; border: none; box-shadow: none;
+}
+html.is-mobile #pane-results thead,
+html.is-mobile #pane-appraisal thead { display: none; }
+html.is-mobile tbody tr.m-row,
+html.is-mobile tbody tr.m-row:hover { background: transparent; }
+html.is-mobile tr.m-row > td { padding: 0 0 6px 0; border: none; }
+html.is-mobile .m-push { margin-left: auto; }
+
+/* Exchange shortcut cards: one-line summary toggle, collapsed by default. */
+html.is-mobile .site-cards { display: block; }
+html.is-mobile .site-cards.collapsed .site-cards-body { display: none; }
+html.is-mobile .site-cards-body { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+html.is-mobile .site-card { min-width: 0; font-size: 12.5px; }
+html.is-mobile .site-card .link-btn { font-size: 12.5px; min-height: 36px; }
+html.is-mobile .site-toggle {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  min-height: 40px; text-align: left; font-size: 13px;
+}
+html.is-mobile .site-toggle-sum {
+  flex: 1; min-width: 0; font-weight: 700; color: var(--navy);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+html.is-mobile .site-toggle-act { flex: none; color: var(--ink); white-space: nowrap; }
+html.is-mobile .site-toggle-arrow { display: inline-block; transition: transform 0.15s ease; }
+html.is-mobile .site-toggle[aria-expanded="true"] .site-toggle-arrow { transform: rotate(180deg); }
+
+/* Listing cards (results tab). */
+html.is-mobile .m-card {
+  padding: 7px 9px; background: var(--panel);
+  border-top: 1px solid var(--hi); border-left: 1px solid var(--hi);
+  border-right: 1px solid var(--dk); border-bottom: 1px solid var(--dk);
+  box-shadow: inset -1px -1px 0 var(--lo), inset 1px 1px 0 #f0f0f0;
+}
+html.is-mobile tr.m-listing:active .m-card { background: #e8f0fe; }
+html.is-mobile .m-card-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px; }
+html.is-mobile .m-site {
+  padding: 1px 6px; font-size: 11.5px; font-weight: 700;
+  background: #ececec; color: #222; border: 1px solid rgba(0,0,0,0.2);
+}
+html.is-mobile .m-site-cc { background: var(--navy); color: #fff; }
+html.is-mobile .m-site-tr { background: var(--purple-bg); color: var(--purple); }
+html.is-mobile .m-side { font-weight: 700; color: var(--ink); }
+html.is-mobile .m-time { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+html.is-mobile .m-card-mid { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 5px; }
+html.is-mobile .m-price {
+  font-size: 17px; font-weight: 800; color: #111; font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+html.is-mobile .m-price .price-cur { font-size: 12px; }
+html.is-mobile .m-card-title {
+  margin-top: 4px; font-size: 13px; line-height: 1.45;
+  white-space: normal; overflow-wrap: anywhere;
+}
+html.is-mobile .m-card-title .warn-tag { margin-left: 0; margin-right: 4px; }
+html.is-mobile .m-card-title > div { font-size: 12px !important; }
+
+/* Option analysis blocks (appraisal tab). */
+html.is-mobile .m-stat {
+  padding: 6px 9px; background: var(--panel);
+  border-top: 1px solid var(--lo); border-left: 1px solid var(--lo);
+  border-right: 1px solid var(--hi); border-bottom: 1px solid var(--hi);
+}
+html.is-mobile .m-stat-top { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+html.is-mobile .m-stat-label { font-size: 13.5px; }
+html.is-mobile .m-stat-val { font-size: 14px; font-weight: 800; color: var(--navy); }
+html.is-mobile .m-stat-range { font-size: 12px; color: var(--muted); }
+html.is-mobile .m-stat-top .badge { align-self: center; }
+html.is-mobile .m-stat-bottom { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; font-size: 12.5px; }
+html.is-mobile .m-stat-pct { display: inline-flex; align-items: center; gap: 5px; flex: none; font-weight: 700; }
+html.is-mobile .m-stat-pct .meter { width: 90px; margin-right: 0; }
+html.is-mobile .m-stat-impact { flex: 1 1 140px; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }

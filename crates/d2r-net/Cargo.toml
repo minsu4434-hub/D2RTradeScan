@@ -17,4 +17,9 @@ thiserror.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
 url = "2"
+
+[target.'cfg(windows)'.dependencies]
 libloading = "0.9"
+
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "gzip", "deflate"] }

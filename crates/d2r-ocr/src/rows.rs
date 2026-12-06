@@ -55,6 +55,16 @@ static FILTER_RUNE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\W*(?:(\d{1,2})[)\].\s]+)?\s*([가-힣]{1,3})\s*[룬른]\s*(?:\W*(\d{1,2})\W*|\[.*\]|\W*)$").unwrap()
 });
 static RUNE_CTX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"삽입\s*가능|아이템에\s*삽입").unwrap());
+static ROTW_PIERCE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^적\s*의?\s*(화염|냉기|번개|독|마법|물리\s*피해)\s*저항\s*[-−]\s*(\d{1,2})\s*%$").unwrap()
+});
+static ROTW_MASTERY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(화염|냉기|번개|독|마법)\s*기술\s*피해\s*\+\s*(\d{1,2})\s*%$").unwrap()
+});
+static ROTW_ALL_STATS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^모든\s*능력치\s*\+\s*(\d{1,2})$").unwrap());
+static ROTW_EXP_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^경험치\s*획득량\s*\+\s*(\d{1,2})\s*%$").unwrap());
 
 const PERCENT_KEYS: &[&str] = &[
     "ed", "edef", "ias", "fcr", "mf", "gf", "fhr", "frw", "cold_res", "fire_res", "light_res",
@@ -271,6 +281,25 @@ fn is_boundary(text: &str) -> bool {
     false
 }
 
+/// RotW jewel / sunder-charm lines that the legacy OPTIONS table has no key for. Recognizing
+/// them here lets the multi-variant vote recover a digit one OCR pass dropped (`적의 번개 저항-%`).
+fn rotw_stat_reading(t: &str) -> Option<(String, String, String)> {
+    let t = t.trim_matches(|c: char| matches!(c, ' ' | '•' | '|' | '\'' | '’' | '‘' | '"' | '`' | '.'));
+    if let Some(c) = ROTW_PIERCE_RE.captures(t) {
+        return Some((format!("pierce:{}", compact(&c[1])), format!("-{}", &c[2]), "%".to_string()));
+    }
+    if let Some(c) = ROTW_MASTERY_RE.captures(t) {
+        return Some((format!("mastery:{}", compact(&c[1])), c[2].to_string(), "%".to_string()));
+    }
+    if let Some(c) = ROTW_ALL_STATS_RE.captures(t) {
+        return Some(("all_stats".to_string(), c[1].to_string(), String::new()));
+    }
+    if let Some(c) = ROTW_EXP_RE.captures(t) {
+        return Some(("exp".to_string(), c[1].to_string(), "%".to_string()));
+    }
+    None
+}
+
 fn stat_reading(text: &str) -> Option<(String, String, String)> {
     let t: String = normalize_d2r_stat(text)
         .nfkc()
@@ -279,6 +308,9 @@ fn stat_reading(text: &str) -> Option<(String, String, String)> {
         .to_string();
     if STAT_SKIP_RE.is_match(&t) {
         return None;
+    }
+    if let Some(r) = rotw_stat_reading(&t) {
+        return Some(r);
     }
     let row = parse_option(&t)?;
     let key = option_key(&row[0]);
@@ -1254,9 +1286,24 @@ fn fuse(
     }
 
     let mut lines: Vec<String> = raw_title.clone();
-    lines.extend(prefix.into_iter().map(|r| r.text));
-    lines.extend(tail.into_iter().map(|r| r.text));
+    let mut line_reads: Vec<Option<Reading>> = vec![None; raw_title.len()];
+    for r in prefix.into_iter().chain(tail) {
+        lines.push(r.text.clone());
+        line_reads.push(Some(r));
+    }
     let mut result = dictionary.parse(&lines.join("\n"), Some(&tones), Some(raw_title.len()));
+    rescue_stat_rows(
+        &mut result,
+        &mut lines,
+        &line_reads,
+        &tones,
+        raw_title.len(),
+        original,
+        x_span,
+        fh,
+        dictionary,
+        backend,
+    )?;
     if recipe_used && result.kind == "runeword" && result.confidence == "높음" {
         result.confidence = "보통".to_string();
     }
@@ -1270,6 +1317,241 @@ fn fuse(
         result = baseline.clone();
     }
     Ok(result)
+}
+
+static RESCUE_STAT_HINT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"감소|증가|%|[+−-]").unwrap());
+const RESCUE_MAX_ROWS: usize = 6;
+
+/// Item-option checks that matched a roll spec and landed inside its range.
+fn in_range_checks(item: &Item) -> usize {
+    item.option_checks
+        .values()
+        .filter(|c| matches!(c.status.as_str(), "variable" | "fixed"))
+        .count()
+}
+
+/// True when `good` differs from `bad` by exactly one inserted, deleted or substituted digit
+/// (signs ignored): `2` → `20`, `4` → `84`, `27` → `21`.
+fn one_digit_edit(bad: i32, good: i32) -> bool {
+    let a: Vec<char> = bad.unsigned_abs().to_string().chars().collect();
+    let b: Vec<char> = good.unsigned_abs().to_string().chars().collect();
+    if a == b {
+        return false;
+    }
+    match a.len() as isize - b.len() as isize {
+        0 => a.iter().zip(&b).filter(|(x, y)| x != y).count() == 1,
+        1 | -1 => {
+            let (long, short) = if a.len() > b.len() { (&a, &b) } else { (&b, &a) };
+            (0..long.len()).any(|skip| {
+                long.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, c)| c).eq(short.iter())
+            })
+        }
+        _ => false,
+    }
+}
+
+fn ambiguous_checks(item: &Item) -> usize {
+    item.option_checks.values().filter(|c| c.status == "ambiguous").count()
+}
+
+fn same_line(a: &str, b: &str) -> bool {
+    compact(&normalize_d2r_stat(a)) == compact(&normalize_d2r_stat(b))
+}
+
+/// Why a row is worth re-reading.
+#[derive(Debug, Clone, PartialEq)]
+enum Reread {
+    /// Matched a roll spec but its number fell outside the range: a wrong digit.
+    OutOfRange(String),
+    /// Matched a roll spec but no number could be read.
+    Unreadable(String),
+    /// No number at all on a stat-looking row while the item still lacks a numeric spec.
+    NoDigit,
+}
+
+/// A stat row worth re-reading: its number fell outside the identified item's roll range, or the
+/// OCR dropped the number entirely (`피해 감소`, `적의 번개 저항-%`). Number-free rows are only
+/// considered while some roll spec of the item is still unmatched, so a genuine wordy option such
+/// as `빙결 지속시간 절반으로 감소` on a fully read item costs nothing.
+fn needs_reread(line: &str, item: &Item, spec_missing: bool) -> Option<Reread> {
+    for (key, c) in &item.option_checks {
+        if c.raw == line || same_line(&c.raw, line) {
+            match c.status.as_str() {
+                "out_of_range" => return Some(Reread::OutOfRange(key.clone())),
+                "unreadable" => return Some(Reread::Unreadable(key.clone())),
+                _ => {}
+            }
+        }
+    }
+    let wordy = has_hangul(line)
+        && !normalize_d2r_stat(line).chars().any(|c| c.is_ascii_digit())
+        && RESCUE_STAT_HINT_RE.is_match(line)
+        && !STAT_SKIP_RE.is_match(line)
+        && !is_range_annotation(line);
+    (spec_missing && wordy).then_some(Reread::NoDigit)
+}
+
+/// True when the identified item has a roll spec that no tooltip row matched yet.
+fn has_unmatched_spec(item: &Item, dictionary: &Dictionary) -> bool {
+    let Some(identity) = dictionary.game.identity_for(&item.kind, &item.ko, &item.en) else {
+        return false;
+    };
+    dictionary
+        .game
+        .specs(&identity, "", item.sockets)
+        .iter()
+        .any(|s| !item.option_checks.contains_key(&s.key))
+}
+
+/// Single-line views of one row at several resample levels. PP-OCRv5 drops or keeps a D2R-font
+/// digit ("+20%" → "+2%", "피해 9 감소" → "피해 감소") depending on scale, so a few blur levels give
+/// the range check below something correct to pick from.
+fn reread_views(image: &RgbImage, y0: u32, y1: u32, x_span: (u32, u32)) -> Vec<RgbImage> {
+    let crop = crop_rgb(image, x_span.0, y0, x_span.1, y1);
+    let bright = max_rgb_channel(&crop);
+    let clean = suppress_dark_tooltip_bg(&bright).unwrap_or_else(|| autocontrast_luma(&bright, 0.4));
+    let inv = invert_luma(&clean);
+    let mut out = Vec::new();
+    for (g, fill) in [(&inv, 255u8), (&clean, 0u8)] {
+        // Absolute scales plus scales relative to a ~48 px rec line: neither set alone recovers
+        // every dropped digit across small and 4K captures.
+        let base = 48.0 / (g.height() as f64).max(1.0);
+        let mut sizes: Vec<(u32, u32)> = Vec::new();
+        let scales = [0.35f64, 0.5, 0.65, 0.8, 1.0]
+            .into_iter()
+            .chain([0.4f64, 0.5, 0.6, 0.7, 0.85, 1.0, 1.3].into_iter().map(|s| (base * s).min(4.0)));
+        for k in scales {
+            let nw = ((g.width() as f64) * k).round_ties_even().max(8.0) as u32;
+            let nh = ((g.height() as f64) * k).round_ties_even().max(8.0) as u32;
+            if sizes.contains(&(nw, nh)) {
+                continue;
+            }
+            sizes.push((nw, nh));
+            let resized = resize_luma(g, nw, nh, true);
+            out.push(luma_to_rgb(&expand_border_luma(&resized, 6, fill)));
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rescue_stat_rows(
+    result: &mut Item,
+    lines: &mut [String],
+    line_reads: &[Option<Reading>],
+    tones: &IndexMap<String, String>,
+    title_len: usize,
+    original: &RgbImage,
+    x_span: (u32, u32),
+    fh: f64,
+    dictionary: &Dictionary,
+    backend: &PaddleOcrV5,
+) -> Result<(), OcrError> {
+    if result.option_checks.is_empty() || !matches!(result.confidence.as_str(), "높음" | "보통") {
+        return Ok(());
+    }
+    let mut base_score = in_range_checks(result);
+    let mut tried = 0usize;
+    for idx in 0..lines.len() {
+        let Some(read) = line_reads.get(idx).and_then(|r| r.as_ref()) else {
+            continue;
+        };
+        if tried >= RESCUE_MAX_ROWS {
+            break;
+        }
+        let spec_missing = has_unmatched_spec(result, dictionary);
+        let Some(reason) = needs_reread(&lines[idx], result, spec_missing) else {
+            continue;
+        };
+        tried += 1;
+        // Tight crop around the row's own box: a taller band pulls in strokes of the
+        // neighbouring rows, which is exactly what makes the recognizer skip the digit.
+        let pad = ((fh * 0.12).round_ties_even() as i32).max(2);
+        let y0 = (read.box_xy.1 - pad).max(0) as u32;
+        let y1 = (read.box_xy.3 + pad).min(original.height() as i32).max(y0 as i32 + 1) as u32;
+        let margin = fh.round_ties_even() as i32;
+        let (bx0, bx1) = (read.box_xy.0, read.box_xy.2);
+        let row_span = if bx1 - bx0 >= 8 {
+            (
+                (bx0 - margin).max(x_span.0 as i32) as u32,
+                (bx1 + margin).min(x_span.1 as i32).max(bx0 + 1) as u32,
+            )
+        } else {
+            x_span
+        };
+        let mut texts: Vec<String> = Vec::new();
+        for view in reread_views(original, y0, y1, row_span) {
+            for l in backend.scan(&view, true)? {
+                let t = l.text.trim().to_string();
+                if t.chars().any(|c| c.is_ascii_digit()) {
+                    texts.push(t);
+                }
+            }
+        }
+        let expected_key = match &reason {
+            Reread::OutOfRange(k) | Reread::Unreadable(k) => Some(k.as_str()),
+            Reread::NoDigit => None,
+        };
+        // The wrong value the first pass read, if any: a replacement must be explainable as one
+        // dropped, added or changed digit of it (the way PP-OCRv5 actually misreads this font).
+        let misread = match &reason {
+            Reread::OutOfRange(k) => result.option_checks.get(k).and_then(|c| c.observed),
+            _ => None,
+        };
+        let digit_free = !normalize_d2r_stat(&lines[idx]).chars().any(|c| c.is_ascii_digit());
+        let base_ambiguous = ambiguous_checks(result);
+        // Tally re-readings by the in-range value they give this very row.
+        let mut tally: IndexMap<String, (usize, String, Item)> = IndexMap::new();
+        for t in &texts {
+            let mut trial = lines.to_vec();
+            trial[idx] = t.clone();
+            let item = dictionary.parse(&trial.join("\n"), Some(tones), Some(title_len));
+            if (item.kind.as_str(), compact(&item.ko)) != (result.kind.as_str(), compact(&result.ko)) {
+                continue;
+            }
+            if in_range_checks(&item) <= base_score || ambiguous_checks(&item) > base_ambiguous {
+                continue;
+            }
+            // The re-read row itself must now be a valid, in-range reading of the expected stat;
+            // a gain elsewhere (e.g. a duplicate row losing its label) does not count.
+            let Some((key, check)) = item.option_checks.iter().find(|(_, c)| {
+                matches!(c.status.as_str(), "variable" | "fixed") && (c.raw == *t || same_line(&c.raw, t))
+            }) else {
+                continue;
+            };
+            if expected_key.is_some_and(|k| k != key) {
+                continue;
+            }
+            if let (Some(bad), Some(good)) = (misread, check.value) {
+                if !one_digit_edit(bad, good) {
+                    continue;
+                }
+            }
+            let sig = format!("{key}|{:?}", check.value);
+            let e = tally.entry(sig).or_insert_with(|| (0, t.clone(), item.clone()));
+            e.0 += 1;
+        }
+        let mut ranked: Vec<(usize, String, Item)> = tally.into_values().collect();
+        ranked.sort_by(|a, b| b.0.cmp(&a.0));
+        let Some((votes, text, item)) = ranked.first().cloned() else {
+            continue;
+        };
+        // No tie between two in-range values. A single agreeing read is enough only when the first
+        // pass saw no digit at all; a row that had a number needs a second agreeing re-read.
+        let runner_up = ranked.get(1).map(|r| r.0).unwrap_or(0);
+        let min_votes = if digit_free { 1 } else { 2 };
+        // ...and carry at least 1/8 of all digit re-reads. PP-OCRv5 keeps repeating its misread on
+        // this font (a real "+20%" came back as "+2%" 20 times and "+20%" 4 times of 24), so the
+        // repeats are not evidence; a lone pair among 24 reads (8%) is too thin to trust.
+        if votes <= runner_up || votes < min_votes || votes * 8 < texts.len() {
+            continue;
+        }
+        lines[idx] = text;
+        base_score = in_range_checks(&item);
+        *result = item;
+    }
+    Ok(())
 }
 
 pub fn recognize_image(
@@ -1371,4 +1653,68 @@ fn recognize_inner(
         backend.label.to_string()
     };
     Ok((last, info))
+}
+
+#[cfg(test)]
+mod rotw_tests {
+    use super::*;
+
+    #[test]
+    fn rotw_stat_lines_vote_like_legacy_stats() {
+        let sig = |t: &str| stat_reading(t).map(|(k, v, u)| format!("{k}|{v}|{u}"));
+        assert_eq!(sig("'적의 번개 저항-9%").as_deref(), Some("pierce:번개|-9|%"));
+        assert_eq!(sig("적 마법 저항 -6%").as_deref(), Some("pierce:마법|-6|%"));
+        assert_eq!(sig("적 물리 피해 저항-5%").as_deref(), Some("pierce:물리피해|-5|%"));
+        assert_eq!(sig("냉기 기술 피해 +5%").as_deref(), Some("mastery:냉기|5|%"));
+        assert_eq!(sig("모든 능력치 +B").as_deref(), Some("all_stats|8|"));
+        assert_eq!(sig("경험치획득량+3%").as_deref(), Some("exp|3|%"));
+        // A dropped digit is not a reading.
+        assert_eq!(sig("적의 번개 저항-%"), None);
+    }
+
+    fn dict() -> Dictionary {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let bundle = d2r_data::DataBundle::load_from_dir(root.join("data")).expect("load data");
+        Dictionary::from_bundle(&bundle)
+    }
+
+    #[test]
+    fn reread_targets_only_broken_stat_rows() {
+        let d = dict();
+        // Fully read uber jewel: a wordy number-free row must not trigger OCR re-reads.
+        let jewel = "보호자의 서리\n주얼\n홈이 있는 아이템에 삽입 가능\n요구 레벨: 75\n\
+            피격 시 1% 확률로 25 레벨 얼어붙은 갑옷 시전\n냉기 피해 10-30 추가\n적의 냉기 저항 -7%\n\
+            냉기 기술 피해 +5%\n경험치 획득량 +3%\n괴물에게서 얻는 금화 30% 증가\n마법 아이템 발견 확률 31% 증가";
+        let it = d.parse(jewel, None, None);
+        assert_eq!(it.en, "Protector's Frost");
+        assert!(!has_unmatched_spec(&it, &d), "checks: {:?}", it.option_checks.keys());
+        assert_eq!(needs_reread("빙결 지속시간 절반으로 감소", &it, has_unmatched_spec(&it, &d)), None);
+
+        // Renewed sunder with a dropped digit and a wrong digit.
+        let sunder = "새로워진 추위의 파열\n거대 부적\n소지품에 보관 시 보너스 획득\n요구 레벨: 75\n\
+            괴물의 냉기 면역이 파괴됨\n타격 회복 속도 +2%\n적의 냉기 저항 -6%\n마나 +74\n냉기 저항 -70%\n\
+            피해 감소\n마법 아이템 발견 확률 19% 증가";
+        let it = d.parse(sunder, None, None);
+        assert_eq!(it.en, "Renewed Cold Rupture");
+        let missing = has_unmatched_spec(&it, &d);
+        assert!(missing);
+        assert_eq!(needs_reread("피해 감소", &it, missing), Some(Reread::Unreadable("flat_dr".to_string())));
+        assert_eq!(needs_reread("적의 냉기 저항-%", &it, missing), Some(Reread::NoDigit));
+        assert_eq!(
+            needs_reread("타격 회복 속도 +2%", &it, missing),
+            Some(Reread::OutOfRange("fhr".to_string()))
+        );
+        assert_eq!(needs_reread("마나 +74", &it, missing), None);
+    }
+
+    #[test]
+    fn rescue_value_must_be_one_digit_from_misread() {
+        assert!(one_digit_edit(2, 20)); // dropped trailing 0
+        assert!(one_digit_edit(-4, -84)); // dropped leading 8
+        assert!(one_digit_edit(27, 21)); // one changed digit
+        assert!(one_digit_edit(120, 12));
+        assert!(!one_digit_edit(2, 17)); // unrelated in-range misread
+        assert!(!one_digit_edit(2, 2));
+        assert!(!one_digit_edit(5, 150));
+    }
 }

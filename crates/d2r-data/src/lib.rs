@@ -33,6 +33,9 @@ pub enum DataError {
 
 pub type Result<T> = std::result::Result<T, DataError>;
 
+pub mod d2data_audit;
+pub mod item_rolls;
+
 // ---------------- items.csv ----------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +140,9 @@ pub struct GameDictionaryFile {
     pub sockets_template: Vec<String>,
     pub source_manifest_sha256: String,
     pub layers: IndexMap<String, GameDictionaryLayer>,
+    /// Magic-affix, automod and staff-mod roll ranges (see `item_rolls`); empty in older files.
+    #[serde(default)]
+    pub rolls: item_rolls::ItemRolls,
 }
 
 pub fn load_game_dictionary(path: impl AsRef<Path>) -> Result<GameDictionaryFile> {
@@ -301,8 +307,8 @@ mod tests {
         assert!(bundle.game_dictionary.layers.contains_key("rotw"));
         let rotw = &bundle.game_dictionary.layers["rotw"];
         assert_eq!(rotw.bases.len(), 554);
-        assert_eq!(rotw.named.len(), 643);
-        assert_eq!(bundle.roll_templates.layers["rotw"].len(), 635);
+        assert_eq!(rotw.named.len(), 649);
+        assert_eq!(bundle.roll_templates.layers["rotw"].len(), 641);
         assert_eq!(bundle.tooltip_grammar.templates.len(), 353);
         assert_eq!(bundle.tooltips.len(), 110);
     }

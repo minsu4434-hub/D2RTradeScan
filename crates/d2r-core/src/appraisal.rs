@@ -3,8 +3,8 @@
 use crate::game_data::{GameData, is_named_kind};
 use crate::model::{Item, Listing};
 use crate::pricing::{
-    KeyRoll, is_skill_key, item_key_rolls, item_option_map, json_val_as_f64, json_val_truthy,
-    listing_val, roll_grade, roll_weight, short_label,
+    KeyRoll, canonical_check_alias, is_skill_key, item_key_rolls, item_option_map, json_val_as_f64,
+    json_val_truthy, listing_val, option_row_key, roll_grade, roll_weight, short_label,
 };
 use crate::text::{compact, fmt_g, option_key, py_round_i64};
 use indexmap::IndexMap;
@@ -336,6 +336,65 @@ pub fn detect_slot(item: &Item) -> (&'static str, &'static str) {
     ("", "")
 }
 
+/// Item-type codes (game data) → slot, for bases the name rules don't list
+/// (e.g. normal/exceptional armor like "풀 플레이트 메일").
+const BASE_TYPE_SLOTS: &[(&str, &str, &str)] = &[
+    ("tors", "body_armor", "갑옷"),
+    ("shie", "shield", "방패"),
+    ("ashd", "shield", "방패"),
+    ("glov", "gloves", "장갑"),
+    ("boot", "boots", "부츠"),
+    ("belt", "belt", "벨트"),
+    ("circ", "circlet", "써클릿류"),
+    ("pelt", "pelt", "드루이드 투구"),
+    ("phlm", "barb_helm", "야만용사 투구"),
+    ("head", "necro_head", "강령술사 머리"),
+    ("ring", "ring", "반지"),
+    ("amul", "amulet", "목걸이"),
+];
+
+/// `detect_slot`, falling back to the base's item types when the name rules miss.
+pub fn detect_slot_in(item: &Item, game: &GameData) -> (&'static str, &'static str) {
+    let hit = detect_slot(item);
+    if !hit.0.is_empty() {
+        return hit;
+    }
+    let names = if item.base.is_empty() { item.ko.as_str() } else { item.base.as_str() };
+    for part in names.split(" / ") {
+        let Some(entry) = game.base_code(part, false).and_then(|c| game.all_bases.get(&c)) else {
+            continue;
+        };
+        if let Some(&(_, key, label)) = BASE_TYPE_SLOTS.iter().find(|(t, _, _)| entry.5.iter().any(|x| x == t)) {
+            return (key, label);
+        }
+    }
+    hit
+}
+
+/// Item-type codes of the item's base (`["armo", "ashd", "clas", ...]`); empty when unknown.
+fn base_types<'g>(item: &Item, game: &'g GameData) -> &'g [String] {
+    let names = if item.base.is_empty() { item.ko.as_str() } else { item.base.as_str() };
+    names
+        .split(" / ")
+        .find_map(|part| game.base_code(part, false).and_then(|c| game.all_bases.get(&c)))
+        .map(|b| b.5.as_slice())
+        .unwrap_or(&[])
+}
+
+fn has_base_type(item: &Item, game: &GameData, t: &str) -> bool {
+    base_types(item, game).iter().any(|x| x == t)
+}
+
+/// Single class-skill bonuses the roll table matched ("+3 순간이동 (원소술사 전용)"):
+/// (Korean skill name, value).
+fn single_skills(item: &Item) -> Vec<(String, f64)> {
+    item.option_checks
+        .iter()
+        .filter(|(k, c)| k.starts_with("skill:") && c.status == "variable")
+        .filter_map(|(_, c)| c.value.map(|v| (c.label.clone(), f64::from(v))))
+        .collect()
+}
+
 fn max_class_skill(vals: &IndexMap<String, f64>) -> (Option<String>, f64) {
     let mut best_k: Option<String> = None;
     let mut best_v = 0.0;
@@ -442,7 +501,11 @@ fn special_safeguards(item: &Item, vals: &IndexMap<String, f64>, slot_key: &str)
     if item.ethereal && RE_SELF_REPAIR.is_match(&raw) {
         guards.push("무형(에테리얼) + 자가수리/파괴불가 (PVP·특수 고가 가능)".to_string());
     }
-    if matches!(item.kind.as_str(), "rare" | "magic" | "other") && sock >= 2 {
+    // Slots whose verdict rule scores sockets itself (and keeps its own 4-socket guards) skip this.
+    if matches!(item.kind.as_str(), "rare" | "magic" | "other")
+        && sock >= 2
+        && !matches!(slot_key, "body_armor" | "shield" | "claw" | "orb" | "pelt" | "barb_helm" | "necro_head")
+    {
         guards.push(format!("{sock}홈 보유 (레어·매직 다중 홈 고가 티어)"));
     }
     if RE_FOOLS_VISIO.is_match(&raw) {
@@ -873,19 +936,70 @@ fn build_slot_stats(
         }
     }
 
-    let mut ordered: Vec<(f64, String, f64)> = vals
-        .iter()
-        .filter(|(k, v)| !seen.contains(*k) && **v != 0.0)
-        .map(|(k, &v)| (roll_weight(k).unwrap_or(1.0), k.clone(), v))
-        .collect();
+    // Roll-table ranges & staffmod skill labels matched from d2data (magic affixes, automods,
+    // single-skill staffmods). Reuses the same raw-line key resolution as `item_key_rolls` so
+    // raw compact slugs like "번개파수기3암살자전용" map cleanly to their Korean skill name.
+    let mut check_by_key: IndexMap<String, &crate::game_data::OptionCheck> = IndexMap::new();
+    let mut raw_key_to_check: IndexMap<String, String> = IndexMap::new();
+    for (k, c) in &item.option_checks {
+        if c.status != "variable" || c.min >= c.max || c.value.is_none() {
+            continue;
+        }
+        let rk = crate::model::parse_option(&c.raw)
+            .and_then(|row| option_row_key(&row[0], &item.raw))
+            .map(|r| canonical_check_alias(&r).to_string());
+        let ck = canonical_check_alias(k).to_string();
+        let key = match rk {
+            Some(ref r) if r.starts_with("oskill:") && ck.starts_with("skill:") => r.clone(),
+            _ => ck,
+        };
+        check_by_key.entry(key.clone()).or_insert(c);
+        if let Some(r) = rk {
+            let is_stat =
+                crate::text::OPTIONS.iter().any(|(o, _)| *o == r) || roll_weight(&r).is_some();
+            if r == key || !is_stat {
+                raw_key_to_check.entry(r).or_insert_with(|| key.clone());
+            }
+        }
+    }
+
+    let mut ordered: Vec<(f64, String, String, f64)> = Vec::new();
+    let mut planned: BTreeSet<String> = seen.clone();
+    for (k, &v) in vals {
+        if seen.contains(k) || v == 0.0 {
+            continue;
+        }
+        let resolved_k = raw_key_to_check.get(k).cloned().unwrap_or_else(|| k.clone());
+        if !planned.insert(resolved_k.clone()) {
+            continue;
+        }
+        let w = roll_weight(&resolved_k).unwrap_or(if resolved_k.starts_with("skill:") {
+            3.0
+        } else {
+            1.0
+        });
+        ordered.push((w, k.clone(), resolved_k, v));
+    }
+    for (ck, c) in &check_by_key {
+        let Some(v) = c.value else { continue };
+        if v == 0 || !planned.insert(ck.clone()) {
+            continue;
+        }
+        let w = roll_weight(ck).unwrap_or(if ck.starts_with("skill:") { 3.0 } else { 1.5 });
+        ordered.push((w, ck.clone(), ck.clone(), f64::from(v)));
+    }
     ordered.sort_by(|a, b| {
         b.0.total_cmp(&a.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.3.total_cmp(&a.3))
     });
 
-    for (w, k, v) in ordered {
-        let unit = units.get(&k).cloned().unwrap_or_default();
+    for (w, orig_k, k, v) in ordered {
+        let unit = units
+            .get(&orig_k)
+            .or_else(|| units.get(&k))
+            .cloned()
+            .unwrap_or_default();
         if let Some((_, hi, u, note)) = slot_stat_ref(slot_key, &k, item, crafted, "") {
             let final_u = if !u.is_empty() { u } else { unit.as_str() };
             let pct = py_round_i64(100.0 * v.abs() / hi.max(1.0)).clamp(0, 100);
@@ -897,6 +1011,48 @@ fn build_slot_stats(
                 pct: Some(pct),
                 grade: grade_for_pct(Some(pct)).to_string(),
                 impact: note.to_string(),
+                missing_required: false,
+            });
+        } else if let Some(c) = check_by_key.get(&k) {
+            let lo = c.min as f64;
+            let hi = c.max as f64;
+            let is_single_skill = k.starts_with("skill:") || k.starts_with("oskill:");
+            let final_u = if !c.unit.is_empty() {
+                c.unit.as_str()
+            } else {
+                unit.as_str()
+            };
+            let pct = py_round_i64(100.0 * ((v - lo) / (hi - lo)).clamp(0.0, 1.0));
+            let value_text = if is_single_skill {
+                format!("+{}", fmt_g(v))
+            } else {
+                format!("{}{final_u}", fmt_g(v))
+            };
+            let range_text = if is_single_skill {
+                format!("+{}~+{} (최대 +{})", fmt_g(lo), fmt_g(hi), fmt_g(hi))
+            } else {
+                format!(
+                    "{}~{}{final_u} (최대 {}{final_u})",
+                    fmt_g(lo),
+                    fmt_g(hi),
+                    fmt_g(hi)
+                )
+            };
+            let impact = if is_single_skill {
+                "직업 단일 기술"
+            } else if item.kind == "base" {
+                "베이스 자동 옵션"
+            } else {
+                "접사 변동 범위"
+            };
+            rows.push(StatBreakdown {
+                key: k.clone(),
+                label: short_label(&k, &c.label),
+                value_text,
+                range_text,
+                pct: Some(pct),
+                grade: grade_for_pct(Some(pct)).to_string(),
+                impact: impact.to_string(),
                 missing_required: false,
             });
         } else {
@@ -941,6 +1097,13 @@ fn affix_capacity_summary(
         slot_key,
         "small_charm" | "large_charm" | "grand_charm" | "jewel"
     );
+    // Staff mods (+1~3 single skills on class items) are not prefix/suffix affixes.
+    let staff_lines: BTreeSet<String> = item
+        .option_checks
+        .iter()
+        .filter(|(k, _)| k.starts_with("skill:"))
+        .map(|(_, c)| compact(&c.raw))
+        .collect();
     let mut obs_lines = 0usize;
     if !item.options.is_empty() {
         for row in &item.options {
@@ -949,7 +1112,7 @@ fn affix_capacity_summary(
                 continue;
             }
             let c = compact(lbl);
-            if HEADER_PREFIXES.iter().any(|p| c.starts_with(p)) {
+            if HEADER_PREFIXES.iter().any(|p| c.starts_with(p)) || staff_lines.contains(&c) {
                 continue;
             }
             let k = option_key(lbl);
@@ -1020,6 +1183,27 @@ fn affix_capacity_summary(
         );
     }
     (String::new(), String::new())
+}
+
+/// Pick groups of a Renewed (crafted) sunder charm, keyed by lowercase English name.
+/// Source: d2data propertygroups.json <Family>-Affix1..4,6 (PickMode 2, one option each).
+fn renewed_sunder_groups(name_en: &str) -> Option<[&'static [&'static str]; 5]> {
+    let attack: &'static [&'static str] = match name_en.strip_prefix("renewed ")? {
+        "cold rupture" => &["passive_cold_mastery", "passive_cold_pierce"],
+        "flame rift" => &["passive_fire_mastery", "passive_fire_pierce"],
+        "crack of the heavens" => &["passive_ltng_mastery", "passive_ltng_pierce"],
+        "rotting fissure" => &["passive_pois_mastery", "passive_pois_pierce"],
+        "bone break" => &["ed", "passive_dmg_pierce"],
+        "black cleft" => &["passive_mag_mastery", "passive_mag_pierce"],
+        _ => return None,
+    };
+    Some([
+        attack,
+        &["mf", "gf"],
+        &["life", "mana"],
+        &["frw", "fhr", "all_stats"],
+        &["magic_damage_reduction", "flat_dr"],
+    ])
 }
 
 fn build_named_appraisal(item: &Item, vals: &IndexMap<String, f64>, game: &GameData) -> Appraisal {
@@ -1124,6 +1308,36 @@ fn build_named_appraisal(item: &Item, vals: &IndexMap<String, f64>, game: &GameD
         reasons.insert(0, ("수치".to_string(), format!("핵심 변동 옵션 종합 달성률 {op}% ({tier})")));
     }
 
+    // Renewed sunder charms roll one option from each of 5 pick groups; grade only a complete read.
+    if let Some(groups) = renewed_sunder_groups(&name_en) {
+        let picked: Vec<usize> = groups
+            .iter()
+            .map(|g| g.iter().filter(|k| key_rolls.iter().any(|r| r.key == **k)).count())
+            .collect();
+        let found = picked.iter().filter(|&&n| n == 1).count();
+        let dup = picked.iter().any(|&n| n > 1);
+        reasons.push(("추가 옵션".to_string(), format!("선택 옵션 {found}/{}그룹 판독", groups.len())));
+        if found < groups.len() || dup {
+            let why = if dup { "같은 그룹 옵션 중복" } else { "일부 옵션 미판독" };
+            let (lbl, fg, bg) = verdict_meta("check_needed");
+            return Appraisal {
+                code: "check_needed".to_string(),
+                label: lbl.to_string(),
+                fg: fg.to_string(),
+                bg: bg.to_string(),
+                slot_label,
+                summary: format!(
+                    "{name_ko} — 추가 옵션 {found}/{}그룹만 확인됨 ({why}) · 툴팁 전체가 보이게 다시 캡처하세요",
+                    groups.len()
+                ),
+                short_warning: format!("추가 옵션 {found}/{}그룹 판독 — 등급 보류", groups.len()),
+                reasons,
+                safeguards,
+                stats,
+            };
+        }
+    }
+
     let is_high_utility = HIGH_VALUE_NAMED.contains(&name_en.as_str());
     if is_high_utility {
         reasons.push((
@@ -1221,7 +1435,7 @@ pub fn appraise_item(item: &Item, game: &GameData) -> Appraisal {
         return build_named_appraisal(item, &vals, game);
     }
 
-    let (slot_key, slot_ko) = detect_slot(item);
+    let (slot_key, slot_ko) = detect_slot_in(item, game);
     let crafted = is_crafted(item, slot_key, &vals);
     let rarity_ko = if crafted {
         "크래프트"
@@ -1265,13 +1479,67 @@ pub fn appraise_item(item: &Item, game: &GameData) -> Appraisal {
         if sock > 0 {
             reasons.push(("정보".to_string(), format!("{sock}홈 보유 — 인기 룬워드 홈 수와 일치 시 거래 가치 상승")));
         }
-        let code = if item.ethereal || item.superior || matches!(sock, 3 | 4 | 5) {
+        let mut code = if item.ethereal || item.superior || matches!(sock, 3 | 4 | 5) {
             "tradeable"
         } else {
             "check_needed"
         };
+        let mut summary = format!("{slot_label} — 베이스/홈/무형/고급 조합에 따라 시세가 크게 달라집니다.");
+        let mut short_warning = String::new();
+        let is_claw = slot_key == "claw"
+            || has_base_type(item, game, "h2h")
+            || has_base_type(item, game, "h2h2");
+        // Paladin shields roll an "all resistances" automod (up to +45): Spirit/Exile/Dream bases.
+        if has_base_type(item, game, "ashd") {
+            let res = get("@res");
+            if res > 0.0 {
+                reasons.push(("정보".to_string(), format!("성기사 방패 자동 옵션 모든 저항 +{} (최대 45)", fmt_g(res))));
+            }
+            if sock == 4 && res >= 40.0 {
+                code = if item.ethereal || item.superior { "jackpot" } else { "tradeable" };
+                reasons.push(("충족".to_string(), "4홈 + 모든 저항 40 이상 (스피릿·엑자일·드림 최상급 베이스)".to_string()));
+                summary = format!("{slot_label} — 4홈 · 모든 저항 +{} 성기사 방패 베이스", fmt_g(res));
+            } else if sock == 4 && res >= 30.0 {
+                code = "tradeable";
+                summary = format!("{slot_label} — 4홈 · 모든 저항 +{} 성기사 방패 베이스 (최상급은 40+)", fmt_g(res));
+            } else if sock == 4 {
+                reasons.push(("주의".to_string(), format!("모든 저항 +{} — 성기사 방패 베이스는 저항 수치에 따라 시세 차이가 큼", fmt_g(res))));
+            }
+        }
+        // White class items can roll up to three +1~3 single-skill bonuses (staff mods).
+        let singles = single_skills(item);
+        if !singles.is_empty() {
+            let n3 = singles.iter().filter(|(_, v)| *v >= 3.0).count();
+            let list: Vec<String> = singles.iter().map(|(l, v)| format!("{l} +{}", fmt_g(*v))).collect();
+            reasons.push(("가산점".to_string(), format!("직업 단일 기술: {} (각 최대 +3)", list.join(", "))));
+            if !(is_claw && matches!(sock, 1 | 2)) && sock != 1 {
+                // A +3 with a second skill is a socketing (Larzuk) or Mosaic-type base even at 0 sockets.
+                if n3 >= 2 || (n3 >= 1 && (sock >= 2 || singles.len() >= 2)) {
+                    if code != "jackpot" {
+                        code = "tradeable";
+                    }
+                    summary = format!("{slot_label} — +3 단일 기술 {n3}줄{} (스킬 베이스 시세 확인)", if sock > 0 { format!(" · {sock}홈") } else { String::new() });
+                } else if code == "check_needed" {
+                    code = "self_use";
+                    summary = format!("{slot_label} — 직업 단일 기술 보유 (내수용 · +3 2줄 또는 +3과 홈 조합부터 거래)");
+                }
+            }
+        }
+        // Already-socketed dead bases: Larzuk/Cube cannot add sockets to a socketed item.
+        // Assassin claws need 3 sockets (Mosaic / Plague / Chaos), and 1-socket white bases
+        // cannot hold any runeword at all.
+        if is_claw && matches!(sock, 1 | 2) {
+            code = "self_use";
+            short_warning = format!("{sock}홈 클로 — 모자이크·역병·혼돈(3홈) 제작 불가 · 라주크 추가 홈 불가");
+            reasons.push(("주의".to_string(), format!("{sock}홈 클로는 3홈 룬워드(모자이크·역병·혼돈) 제작 불가 · 이미 홈이 있어 라주크 추가 불가")));
+            summary = format!("{slot_label} — {sock}홈 클로 (3홈 룬워드 제작 불가 · 내수용)");
+        } else if sock == 1 {
+            code = "self_use";
+            short_warning = "1홈 재료 — 룬워드 제작 불가 · 라주크 추가 홈 불가".to_string();
+            reasons.push(("주의".to_string(), "1홈 재료는 룬워드(최소 2홈) 제작 불가 · 이미 홈이 있어 라주크 추가 불가".to_string()));
+            summary = format!("{slot_label} — 1홈 재료 (룬워드 제작 불가 · 내수용)");
+        }
         let (lbl, fg, bg) = verdict_meta(code);
-        let summary = format!("{slot_label} — 베이스/홈/무형/고급 조합에 따라 시세가 크게 달라집니다.");
         let stats = build_slot_stats(slot_key, item, &vals, &units, crafted, &[]);
         return Appraisal {
             code: code.to_string(),
@@ -1280,7 +1548,7 @@ pub fn appraise_item(item: &Item, game: &GameData) -> Appraisal {
             bg: bg.to_string(),
             slot_label,
             summary,
-            short_warning: String::new(),
+            short_warning,
             reasons,
             safeguards,
             stats,
@@ -1841,6 +2109,109 @@ pub fn appraise_item(item: &Item, game: &GameData) -> Appraisal {
                 reasons.push(("미달".to_string(), "15공속 복합 / 35+증뎀 / 14+올레 / 7패힛 복합 기준 미달".to_string()));
                 summary = format!("{slot_label} — 핵심 주얼 컷라인 미달 (크래프트 재료/내수용)");
                 warn = "주얼 핵심 컷라인 미달".to_string();
+            }
+        }
+        "claw" | "orb" | "pelt" | "barb_helm" | "necro_head" => {
+            // Class items: skill tree (+1~3) + up to three single skills (+1~3) + the slot's
+            // key suffix (claw IAS, orb FCR) + sockets.
+            let mut pts = 0.0;
+            if sk >= 3.0 {
+                pts += 2.0;
+                reasons.push(("충족".to_string(), format!("직업 기술 트리 +{} (최대 +3)", fmt_g(sk))));
+            } else if sk >= 1.0 {
+                pts += if sk >= 2.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("직업 기술 트리 +{} (최대 +3)", fmt_g(sk))));
+            }
+            let singles = single_skills(item);
+            if !singles.is_empty() {
+                for (_, v) in &singles {
+                    pts += if *v >= 3.0 { 1.0 } else if *v >= 2.0 { 0.5 } else { 0.0 };
+                }
+                let list: Vec<String> = singles.iter().map(|(l, v)| format!("{l} +{}", fmt_g(*v))).collect();
+                reasons.push(("가산점".to_string(), format!("직업 단일 기술: {} (각 최대 +3)", list.join(", "))));
+            }
+            match slot_key {
+                "claw" if ias >= 20.0 => {
+                    pts += if ias >= 40.0 { 1.5 } else { 1.0 };
+                    reasons.push(("가산점".to_string(), format!("공격 속도 +{}%", fmt_g(ias))));
+                }
+                "orb" if fcr >= 10.0 => {
+                    pts += if fcr >= 20.0 { 1.5 } else { 0.5 };
+                    reasons.push(("가산점".to_string(), format!("시전 속도 +{}%", fmt_g(fcr))));
+                }
+                _ => {}
+            }
+            if slot_key != "orb" && sock >= 2 {
+                pts += if sock >= 3 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("{sock}홈")));
+            }
+            if life >= 60.0 {
+                pts += 0.5;
+                reasons.push(("가산점".to_string(), format!("생명력 +{}", fmt_g(life))));
+            }
+            reasons.insert(0, ("포인트".to_string(), format!("유효옵 환산 약 {}포인트 (3pt+ 거래 / 4.5pt+ 최상급)", fmt_g(pts))));
+            if pts >= 4.5 {
+                code = "jackpot";
+                summary = format!("{slot_label} — 약 {}포인트 고스킬 직업 아이템 (거래 가치 높음)", fmt_g(pts));
+            } else if pts >= 3.0 {
+                code = "tradeable";
+                summary = format!("{slot_label} — 약 {}포인트 (거래 가능 · 시세 확인)", fmt_g(pts));
+            } else if pts >= 1.5 {
+                code = "self_use";
+                summary = format!("{slot_label} — 약 {}포인트 (내수용 · +3 트리와 핵심 옵션 조합부터 거래 형성)", fmt_g(pts));
+            } else {
+                code = "charsi_hint";
+                summary = format!("{slot_label} — 핵심 스킬 옵션 부족 (약 {}포인트)", fmt_g(pts));
+                warn = "직업 아이템 핵심 스킬 부족".to_string();
+            }
+        }
+        "shield" | "body_armor" => {
+            let pala = slot_key == "shield" && has_base_type(item, game, "ashd");
+            let mut pts = 0.0;
+            if pala && sk >= 1.0 {
+                pts += if sk >= 3.0 { 2.0 } else if sk >= 2.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("성기사 기술 트리 +{} (최대 +3)", fmt_g(sk))));
+            }
+            if eff_all_res >= 15.0 {
+                pts += if eff_all_res >= 40.0 { 1.5 } else if eff_all_res >= 25.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("모든 저항 +{}", fmt_g(eff_all_res))));
+            }
+            if sock >= 3 {
+                pts += if sock >= 4 { 1.5 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("{sock}홈")));
+            }
+            if life >= 61.0 {
+                pts += if life >= 81.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("생명력 +{}", fmt_g(life))));
+            }
+            if fhr >= 17.0 {
+                pts += if fhr >= 24.0 { 1.0 } else { 0.5 };
+                reasons.push(("가산점".to_string(), format!("타격 회복 속도 +{}%", fmt_g(fhr))));
+            }
+            let fbr = get("item_fasterblockrate");
+            if slot_key == "shield" && fbr >= 30.0 {
+                pts += 0.5;
+                reasons.push(("가산점".to_string(), format!("막기 속도 +{}%", fmt_g(fbr))));
+            }
+            if str_v >= 10.0 || dex_v >= 10.0 {
+                pts += 0.5;
+                reasons.push(("가산점".to_string(), format!("힘 +{} / 민첩 +{}", fmt_g(str_v), fmt_g(dex_v))));
+            }
+            reasons.insert(0, ("포인트".to_string(), format!("유효옵 환산 약 {}포인트 (2.5pt+ 거래 / 4pt+ 최상급)", fmt_g(pts))));
+            let what = if pala { "성기사 방패" } else if slot_key == "shield" { "방패" } else { "갑옷" };
+            if pts >= 4.0 {
+                code = "jackpot";
+                summary = format!("{slot_label} — 약 {}포인트 고옵션 {what} (거래 가치 높음)", fmt_g(pts));
+            } else if pts >= 2.5 {
+                code = "tradeable";
+                summary = format!("{slot_label} — 약 {}포인트 {what} (거래 가능 · 시세 확인)", fmt_g(pts));
+            } else if pts >= 1.0 {
+                code = "self_use";
+                summary = format!("{slot_label} — 약 {}포인트 (내수용 참고)", fmt_g(pts));
+            } else {
+                code = "charsi_hint";
+                summary = format!("{slot_label} — 유효옵 부족 (약 {}포인트 · 상점 참고)", fmt_g(pts));
+                warn = format!("{what} 유효옵 부족");
             }
         }
         _ => {
