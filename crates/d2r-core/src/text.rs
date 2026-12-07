@@ -13,6 +13,7 @@ pub const OPTIONS: &[(&str, &[&str])] = &[
     ("ias", &["공격 속도", "increased attack speed"]),
     ("fcr", &["시전 속도", "faster cast rate", "패캐", "시킨 속도", "시진해 속도"]),
     ("@res", &["모든 저항", "all resistances", "all resist", "올레"]),
+    ("all_stats", &["모든 능력치", "all attributes", "올스탯"]),
     ("life", &["생명력", "생명", "life"]),
     ("mana_regen", &["마나 재생", "regenerate mana"]),
     ("mana", &["마나", "mana"]),

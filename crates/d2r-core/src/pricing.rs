@@ -107,11 +107,11 @@ pub fn canonical_check_alias(key: &str) -> &str {
         "class_sor" => "class_skills_sor",
         "class_pal" => "class_skills_pal",
         "class_ama" => "class_skills_ama",
-        "class_asn" => "class_skills_asn",
+        "class_asn" | "class_ass" => "class_skills_asn",
         "class_nec" => "class_skills_nec",
         "class_bar" => "class_skills_bar",
         "class_dru" => "class_skills_dru",
-        "class_warlock" => "class_skills_warlock",
+        "class_warlock" | "class_war" => "class_skills_warlock",
         other => other,
     }
 }
@@ -176,6 +176,7 @@ pub fn roll_weight(key: &str) -> Option<f64> {
         "fcr" => Some(3.4),
         "oskill" | "sockets" | "bonus_def" => Some(3.2),
         "@res" => Some(3.1),
+        "all_stats" => Some(2.9),
         "cb" | "ias" | "mf" | "ed" | "dr"
         | "passive_ltng_mastery" | "passive_cold_mastery" | "passive_fire_mastery" => Some(3.0),
         "max_dmg" => Some(2.8),
@@ -214,6 +215,7 @@ pub fn short_label(key: &str, fallback: &str) -> String {
         "mf" => Some("매찬"),
         "gf" => Some("골찬"),
         "@res" => Some("올레"),
+        "all_stats" => Some("모든 능력치"),
         "ed" => Some("증뎀"),
         "edef" => Some("방증"),
         "bonus_def" => Some("추방"),

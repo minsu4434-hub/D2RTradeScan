@@ -230,7 +230,7 @@ fn cmd_bootstrap(state: State<'_, AppState>) -> Result<BootstrapData, String> {
     let ocr_ready = state.ocr.get().is_some_and(|r| r.is_ok());
     let ocr_error = state.ocr.get().and_then(|r| r.as_ref().err().cloned());
     Ok(BootstrapData {
-        app_version: "2.1.0-rust".to_string(),
+        app_version: "2.1.1-rust".to_string(),
         settings,
         tooltips: state.tooltips.clone(),
         kinds,

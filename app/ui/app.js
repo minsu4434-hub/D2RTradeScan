@@ -454,7 +454,7 @@ function createOptionRow(lbl = '', val = '', unit = '', lowConf = false, lo = ''
   tr.innerHTML = `
     <td><input class="opt-input opt-lbl" type="text" value="${escapeHtml(lbl)}" placeholder="옵션명"></td>
     <td><input class="${valCls}" type="text" value="${escapeHtml(val)}" placeholder="수치" title="${escapeHtml(valTitle)}"></td>
-    <td><input class="opt-input opt-unit" type="text" value="${escapeHtml(unit)}" placeholder="%"></td>
+    <td><input class="opt-input opt-unit" type="text" value="${escapeHtml(unit)}" placeholder="-"></td>
     <td><input class="opt-input opt-lo" type="number" value="${escapeHtml(lo)}" placeholder="최소"></td>
     <td><input class="opt-input opt-hi" type="number" value="${escapeHtml(hi)}" placeholder="최대"></td>
     <td class="center"><button class="small danger opt-del" title="삭제">×</button></td>
@@ -1920,6 +1920,10 @@ async function bootstrap() {
     ).join('');
 
     $('status-ver').textContent = `Rust v${data.app_version}`;
+    const shortVer = String(data.app_version || '').replace(/-rust$/i, '');
+    if ($('app-sub-ver') && shortVer) {
+      $('app-sub-ver').textContent = `아이템 스샷 인식 · 카오스큐브 / 트레더리 시세 비교 · Rust Native v${shortVer}`;
+    }
     $('st-traderie-notice').textContent = data.traderie_notice || '';
     $('st-data-dir').textContent = `데이터 경로: ${data.data_dir}`;
     syncTraderieCheckboxHint();

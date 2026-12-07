@@ -1,10 +1,10 @@
-# D2R 시세검색 (D2R Trade Scan v2.1.0 · Rust Native Edition)
+# D2R 시세검색 (D2R Trade Scan v2.1.1 · Rust Native Edition)
 
 디아블로 2: 레저렉션(Diablo II: Resurrected) **한글 아이템 스크린샷 오프라인 OCR + 카오스큐브 / 트레더리 시세 비교** 네이티브 데스크톱 앱입니다.
 
-**v2.0**에서 Python/PySide6 기반(v1.5)을 **Rust + Tauri v2 네이티브 앱**으로 전면 재작성했으며, **v2.1.0**에서 RotW 우버 주얼 6종·파괴참(오리지널/잠복하는/새로워진)·매직/베이스 d2data 롤 테이블·시세 통계 고도화를 반영했습니다.
+**v2.0**에서 Python/PySide6 기반(v1.5)을 **Rust + Tauri v2 네이티브 앱**으로 전면 재작성했으며, **v2.1.1**에서 RotW 우버 주얼 6종·파괴참(오리지널/잠복하는/새로워진)·매직/베이스 d2data 롤 테이블·모든 능력치(애니참/횃불 등) 판별 수정·시세 통계 고도화를 반영했습니다.
 
-| 항목 | v1.5 (Python / PySide6) | **v2.1.0 (Rust + Tauri v2)** |
+| 항목 | v1.5 (Python / PySide6) | **v2.1.1 (Rust + Tauri v2)** |
 |---|---|---|
 | 포터블 ZIP 용량 | 165.9 MB | **25.8 MB (약 84% 경량화)** |
 | 압축 해제 용량 | ~460 MB | **58.9 MB** |

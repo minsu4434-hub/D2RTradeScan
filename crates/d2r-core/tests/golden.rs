@@ -549,7 +549,7 @@ fn appraises_sunder_charms() {
         ("새로워진 추위의 파열\n거대 부적\n요구 레벨: 75\n괴물의 냉기 면역이 파괴됨\n냉기 저항 -70%\n냉기 기술 피해 +12%\n마법 아이템 발견 확률 20% 증가\n생명력 +50\n타격 회복 속도 +20%\n마법 피해 8 감소",
          "Renewed Cold Rupture", Some(65), "tradeable"),
         ("새로워진 뼈의 분쇄\n거대 부적\n요구 레벨: 75\n괴물의 물리 면역이 파괴됨\n받는 물리 피해 10% 증가\n피해 +90% 증가\n괴물에게서 얻는 금화 40% 증가\n마나 +30\n모든 능력치 +6\n피해 7 감소",
-         "Renewed Bone Break", Some(52), "tradeable"),
+         "Renewed Bone Break", Some(53), "tradeable"),
         ("새로워진 칠흑의 천공\n거대 부적\n요구 레벨: 75\n괴물의 마법 면역이 파괴됨\n마법 저항 -45%\n적 마법 저항 -9%\n마법 아이템 발견 확률 25% 증가\n생명력 +65\n달리기/걷기 속도 +10%\n마법 피해 10 감소",
          "Renewed Black Cleft", Some(97), "jackpot"),
         // Truncated read: only 2 of 5 pick groups visible -> no grade verdict.
@@ -972,4 +972,61 @@ fn appraisal_slot_stats_use_roll_table_and_guard_dead_claw_sockets() {
         ranged(&item_key_rolls(&ruby_boots, &d.game)),
         vec![("fire_res".to_string(), 36.0, 31.0, 40.0)]
     );
+}
+
+#[test]
+fn all_stats_items_annihilus_torch_and_void_parse_and_appraise() {
+    let d = load_dict();
+
+    // Exact user Annihilus OCR (no space in "모든능력치+15"):
+    // label must normalize to "모든 능력치", and appraisal must show all 3 variable stats!
+    let anni = d.parse(
+        "어나이얼러스\n작은 부적\n소지품에 보관 시 보너스 획득\n요구 레벨: 70\n모든 기술 +1\n모든능력치+15\n모든 저항 +16\n경험치 획득량 +8%",
+        None,
+        None,
+    );
+    assert_eq!(anni.en, "Annihilus");
+    assert!(
+        anni.options.iter().any(|[l, v, u]| l == "모든 능력치" && v == "15" && u.is_empty()),
+        "모든능력치+15 must normalize to ['모든 능력치', '15', '']: {:?}",
+        anni.options
+    );
+    let rolls = item_key_rolls(&anni, &d.game);
+    assert_eq!(
+        ranged(&rolls),
+        vec![
+            ("@res".to_string(), 16.0, 10.0, 20.0),
+            ("all_stats".to_string(), 15.0, 10.0, 20.0),
+            ("item_addexperience".to_string(), 8.0, 5.0, 10.0),
+        ]
+    );
+    let ap = appraise_item(&anni, &d.game);
+    let stat_row = ap
+        .stats
+        .iter()
+        .find(|s| s.key == "all_stats")
+        .expect("Annihilus appraisal must include all_stats");
+    assert_eq!(stat_row.label, "모든 능력치");
+    assert_eq!(stat_row.pct, Some(50), "{stat_row:?}");
+    assert_eq!(stat_row.impact, "핵심 가격 옵션", "{stat_row:?}");
+
+    // Hellfire Torch: both all_stats (10~20) and @res (10~20) must be graded.
+    let torch = d.parse(
+        "지옥불 횃불\n큰 부적\n요구 레벨: 75\n원소술사 기술 레벨 +3\n모든 능력치 +18\n모든 저항 +19",
+        None,
+        None,
+    );
+    assert_eq!(torch.en, "Hellfire Torch");
+    let t_rolls = ranged(&item_key_rolls(&torch, &d.game));
+    assert!(t_rolls.contains(&("all_stats".to_string(), 18.0, 10.0, 20.0)), "{t_rolls:?}");
+    assert!(t_rolls.contains(&("@res".to_string(), 19.0, 10.0, 20.0)), "{t_rolls:?}");
+
+    // Azurewrath (+5~10 all attributes) & Void (+8~12 all attributes)
+    let azure = d.parse("푸른 서슬\n페이즈 블레이드\n요구 레벨: 85\n모든 능력치 +9", None, None);
+    assert!(ranged(&item_key_rolls(&azure, &d.game)).contains(&("all_stats".to_string(), 9.0, 5.0, 10.0)));
+    let void_rw = d.parse("공허\n크리스탈 소드\n'주울암풀이스트'\n모든 능력치 +11", None, None);
+    assert!(ranged(&item_key_rolls(&void_rw, &d.game)).contains(&("all_stats".to_string(), 11.0, 8.0, 12.0)));
+
+    // English Traderie / tooltip key
+    assert_eq!(option_key("+15 to All Attributes"), "all_stats");
 }
