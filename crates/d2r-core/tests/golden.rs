@@ -1030,3 +1030,81 @@ fn all_stats_items_annihilus_torch_and_void_parse_and_appraise() {
     // English Traderie / tooltip key
     assert_eq!(option_key("+15 to All Attributes"), "all_stats");
 }
+
+#[test]
+fn v212_runeword_aliases_affix_names_and_high_value_names() {
+    let d = load_dict();
+    let k = |s: &str| s.to_string();
+
+    // Dream: d2data's `item_fastergethitrate` is FHR, graded and labelled like every other FHR roll.
+    let dream = d.parse(
+        "꿈\n본 비저\n방어력: 400\n요구 레벨: 65\n모든 저항 +15\n타격 회복 속도 +25%\n마법 아이템 발견 확률 20% 증가",
+        None,
+        None,
+    );
+    assert_eq!(dream.en, "Dream", "{dream:?}");
+    let rolls = item_key_rolls(&dream, &d.game);
+    let fhr = rolls.iter().find(|r| r.key == "fhr").unwrap_or_else(|| panic!("{rolls:?}"));
+    assert_eq!((fhr.value, fhr.low, fhr.high, fhr.label.as_str()), (25.0, Some(20.0), Some(30.0), "패힛"));
+    assert!(rolls.iter().all(|r| r.key != "item_fastergethitrate"), "{rolls:?}");
+
+    // Obsession: `manarecoverybonus` is "마나 재생" (mana_regen).
+    let obsession = d.parse(
+        "집착\n엘더 스태프\n양손 피해: 80 - 93\n요구 레벨: 69\n모든 기술 +4\n시전 속도 +65%\n타격 회복 속도 +60%\n최대 생명력 20% 증가\n모든 저항 +65\n마나 재생 25%",
+        None,
+        None,
+    );
+    assert_eq!(obsession.en, "Obsession", "{obsession:?}");
+    let rolls = item_key_rolls(&obsession, &d.game);
+    let regen = rolls.iter().find(|r| r.key == "mana_regen").unwrap_or_else(|| panic!("{rolls:?}"));
+    assert_eq!((regen.value, regen.low, regen.high, regen.label.as_str()), (25.0, Some(15.0), Some(30.0), "마나 재생"));
+    assert!(rolls.iter().all(|r| r.key != "manarecoverybonus"), "{rolls:?}");
+
+    // Gheed's Fortune: vendor-price roll keyed and labelled cleanly.
+    let gheed = d.parse(
+        "기드의 행운\n거대 부적\n요구 레벨: 62\n괴물에게서 얻는 금화 120% 증가\n상점 물품 가격 12% 하락\n마법 아이템 발견 확률 30% 증가",
+        None,
+        None,
+    );
+    assert_eq!(gheed.en, "Gheed's Fortune", "{gheed:?}");
+    let rolls = item_key_rolls(&gheed, &d.game);
+    let vp = rolls.iter().find(|r| r.key == "item_reducedprices").unwrap_or_else(|| panic!("{rolls:?}"));
+    assert_eq!((vp.value, vp.low, vp.high, vp.label.as_str()), (12.0, Some(10.0), Some(15.0), "상점 할인"));
+    assert_eq!(option_key("경험치 획득량"), "item_addexperience");
+    assert_eq!(option_key("+5% to Experience Gained"), "item_addexperience");
+    assert_eq!(option_key("Reduces all Vendor Prices 12%"), "item_reducedprices");
+
+    // Magic suffix "of the Colossus" (d2data key "of the Colosuss"): +41~60 life on a belt.
+    let belt = parse_tooltip(&d, "blue", "거수의 배틀 벨트\n방어력: 50\n요구 레벨: 50\n생명력 +55");
+    assert_eq!(ranged(&item_key_rolls(&belt, &d.game)), vec![(k("life"), 55.0, 41.0, 60.0)]);
+    // Every magic prefix/suffix in the roll table pairs with a dictionary affix name.
+    let names: std::collections::BTreeSet<(String, String)> = d
+        .game
+        .raw
+        .layers
+        .values()
+        .flat_map(|l| l.affixes.iter())
+        .flat_map(|(t, es)| es.iter().map(move |e| (t.trim_start_matches("magic").to_string(), e.1.clone())))
+        .collect();
+    let orphans: Vec<_> = d
+        .game
+        .raw
+        .rolls
+        .affixes
+        .iter()
+        .filter(|a| a.0 != "auto" && !names.contains(&(a.0.clone(), a.1.clone())))
+        .map(|a| a.1.clone())
+        .collect();
+    assert!(orphans.is_empty(), "roll-table affixes without a dictionary name: {orphans:?}");
+
+    // Astreon's Iron Ward is matched by its real (apostrophe) name.
+    let ward = Item {
+        ko: "아스트레온의 무쇠 호신부".into(),
+        en: "Astreon's Iron Ward".into(),
+        kind: "unique".into(),
+        confidence: "높음".into(),
+        ..Item::default()
+    };
+    let ap = appraise_item(&ward, &d.game);
+    assert!(ap.reasons.iter().any(|(t, _)| t == "고가 품목"), "{} {:?}", ap.summary, ap.reasons);
+}

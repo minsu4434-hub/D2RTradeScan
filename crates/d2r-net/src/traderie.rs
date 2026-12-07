@@ -288,7 +288,9 @@ pub fn rare_auto_filters(item: &Item) -> Vec<(i64, i64, &'static str)> {
         }
         let c = compact(label);
         let c_nonum = NUM_STRIP_RE.replace_all(&c, "").into_owned();
+        // "+3 전장의 함성 (야만용사 전용)" is War Cry: never the Warcries tree (prop 406).
         if skill_pick.is_none()
+            && !d2r_core::pricing::is_individual_skill_line(label)
             && !excl.iter().any(|ex| c_nonum.contains(ex))
             && (c_nonum.contains("기술")
                 || label.to_lowercase().contains("skill")

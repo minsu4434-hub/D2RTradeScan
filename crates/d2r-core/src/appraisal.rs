@@ -70,7 +70,7 @@ const HIGH_VALUE_NAMED: &[&str] = &[
     "mara's kaleidoscope", "annihilus", "hellfire torch", "harlequin crest",
     "crown of ages", "nightwing's veil", "andariel's visage", "war traveler",
     "skin of the vipermagi", "dracul's grasp", "highlord's wrath", "tal rasha's guardianship",
-    "windforce", "tyrael's might", "mang song's lesson", "astreons iron ward",
+    "windforce", "tyrael's might", "mang song's lesson", "astreon's iron ward",
 ];
 
 const ETH_CRITICAL_NAMES: &[&str] = &[

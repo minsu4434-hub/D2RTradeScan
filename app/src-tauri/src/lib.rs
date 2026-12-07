@@ -2,7 +2,10 @@ use d2r_core::appraisal::{Appraisal, appraise_item};
 use d2r_core::model::{
     Dictionary, Item, KINDS, Listing, Query, data_warnings, label_of,
 };
-use d2r_core::pricing::{KeyRoll, MatchScore, item_key_rolls, score_listing, summarize_prices};
+use d2r_core::pricing::{
+    KeyRoll, MatchScore, canonical_check_alias, item_key_rolls, option_row_key, score_listing,
+    summarize_prices,
+};
 use d2r_core::text::{OPTIONS, option_key};
 use d2r_data::{DataBundle, TooltipSpec};
 use d2r_net::{Engine, Link, LiveTransport, SiteResult, links_for_site, traderie::TERMS_NOTICE};
@@ -32,7 +35,7 @@ struct AppState {
     app_root: PathBuf,
     dict: Arc<Dictionary>,
     tooltips: IndexMap<String, TooltipSpec>,
-    ocr: Arc<OnceLock<Result<PaddleOcrV5, String>>>,
+    ocr: Arc<OcrCell>,
     /// Independent Store handle (opens short-lived SQLite connections with 8s busy timeout)
     /// so UI commands (history, runs, settings, backup) never block on an active search mutex.
     store: Store,
@@ -48,24 +51,51 @@ impl Drop for BusyGuard {
     }
 }
 
-/// Normalize UI filter keys (e.g., "시전 속도" -> "fcr") at the Rust boundary before search or link building.
+/// Normalize UI filter keys (e.g., "시전 속도" -> "fcr", "적의 화염 저항" -> "passive_fire_pierce")
+/// at the Rust boundary before search or link building, with the same row rules listings are keyed by.
 fn normalize_query_filters(q: &mut Query) {
+    let raw = q.item.raw.clone();
     for (key, _, _) in &mut q.filters {
-        let canon = option_key(key);
+        // Already-canonical keys (re-run history: "fcr", "passive_fire_pierce", "oskill:Battle Orders").
+        let is_canonical = OPTIONS.iter().any(|(k, _)| *k == key.as_str())
+            || (key.is_ascii() && !key.contains(' ') && (key.contains('_') || key.contains(':')));
+        if is_canonical {
+            continue;
+        }
+        let canon = option_row_key(key, &raw)
+            .map(|k| canonical_check_alias(&k).to_string())
+            .unwrap_or_else(|| option_key(key));
         if !canon.is_empty() {
             *key = canon;
         }
     }
 }
 
-impl AppState {
-    fn ensure_ocr(&self) -> Result<&PaddleOcrV5, String> {
-        let res = self.ocr.get_or_init(|| {
-            let ppocr_dir = self.app_root.join("models").join("ppocr");
-            let dll_path = resolve_ort_dll(&self.app_root);
-            PaddleOcrV5::load(&ppocr_dir, &dll_path).map_err(|e| format!("OCR 모델 로드 실패: {e}"))
-        });
-        res.as_ref().map_err(|e| e.clone())
+type OcrCell = OnceLock<Result<PaddleOcrV5, String>>;
+
+/// Load PP-OCRv5 once (startup warm-up or first OCR request, whichever comes first).
+fn ensure_ocr<'a>(cell: &'a OcrCell, app_root: &Path) -> Result<&'a PaddleOcrV5, String> {
+    cell.get_or_init(|| {
+        let ppocr_dir = app_root.join("models").join("ppocr");
+        let dll_path = resolve_ort_dll(app_root);
+        PaddleOcrV5::load(&ppocr_dir, &dll_path).map_err(|e| format!("OCR 모델 로드 실패: {e}"))
+    })
+    .as_ref()
+    .map_err(|e| e.clone())
+}
+
+/// Crop to the user's selection; ignores degenerate (≤4px) or out-of-bounds rectangles.
+fn apply_crop(rgb: image::RgbImage, crop: Option<CropRect>) -> image::RgbImage {
+    let Some(c) = crop else { return rgb };
+    let (w, h) = (rgb.width(), rgb.height());
+    let x1 = c.x1.min(w.saturating_sub(1));
+    let y1 = c.y1.min(h.saturating_sub(1));
+    let x2 = c.x2.min(w);
+    let y2 = c.y2.min(h);
+    if x2 > x1 + 4 && y2 > y1 + 4 {
+        image::imageops::crop_imm(&rgb, x1, y1, x2 - x1, y2 - y1).to_image()
+    } else {
+        rgb
     }
 }
 
@@ -211,7 +241,7 @@ struct CropRect {
 }
 
 #[tauri::command]
-fn cmd_bootstrap(state: State<'_, AppState>) -> Result<BootstrapData, String> {
+fn cmd_bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<BootstrapData, String> {
     let settings = state.store.settings().unwrap_or_default();
     let runs = state.store.runs().unwrap_or_default();
     let data_dir = state.store.home.to_string_lossy().into_owned();
@@ -230,7 +260,7 @@ fn cmd_bootstrap(state: State<'_, AppState>) -> Result<BootstrapData, String> {
     let ocr_ready = state.ocr.get().is_some_and(|r| r.is_ok());
     let ocr_error = state.ocr.get().and_then(|r| r.as_ref().err().cloned());
     Ok(BootstrapData {
-        app_version: "2.1.1-rust".to_string(),
+        app_version: format!("{}-rust", app.package_info().version),
         settings,
         tooltips: state.tooltips.clone(),
         kinds,
@@ -242,45 +272,6 @@ fn cmd_bootstrap(state: State<'_, AppState>) -> Result<BootstrapData, String> {
         traderie_notice: TERMS_NOTICE.to_string(),
         data_dir,
         platform: PLATFORM.to_string(),
-    })
-}
-
-fn run_ocr_on_rgb(
-    mut rgb: image::RgbImage,
-    crop: Option<CropRect>,
-    langs: &[String],
-    state: &AppState,
-) -> Result<OcrResponse, String> {
-    if let Some(c) = crop {
-        let w = rgb.width();
-        let h = rgb.height();
-        let x1 = c.x1.min(w.saturating_sub(1));
-        let y1 = c.y1.min(h.saturating_sub(1));
-        let x2 = c.x2.min(w);
-        let y2 = c.y2.min(h);
-        if x2 > x1 + 4 && y2 > y1 + 4 {
-            rgb = image::imageops::crop_imm(&rgb, x1, y1, x2 - x1, y2 - y1).to_image();
-        }
-    }
-    let t0 = Instant::now();
-    let ocr = state.ensure_ocr()?;
-    let lang_refs: Vec<&str> = if langs.is_empty() {
-        vec!["ko", "en"]
-    } else {
-        langs.iter().map(|s| s.as_str()).collect()
-    };
-    let (item, engine_info) =
-        recognize_image(&rgb, &lang_refs, &state.dict, ocr).map_err(|e| format!("OCR 실패: {e}"))?;
-    let appraisal = appraise_item(&item, &state.dict.game);
-    let key_rolls = item_key_rolls(&item, &state.dict.game);
-    let warnings = data_warnings(&item);
-    Ok(OcrResponse {
-        item,
-        engine_info,
-        appraisal,
-        key_rolls,
-        warnings,
-        elapsed_ms: t0.elapsed().as_millis() as u64,
     })
 }
 
@@ -387,24 +378,11 @@ async fn ocr_encoded_image(
     tauri::async_runtime::spawn_blocking(move || {
         let _busy = busy;
         // Enforce 28MP dimension guard BEFORE allocating decoded RGB buffer
-        let mut rgb = decode_rgb_bytes(&bytes).map_err(|e| format!("이미지 디코딩 실패: {e}"))?;
-        let res = ocr.get_or_init(|| {
-            let ppocr_dir = app_root.join("models").join("ppocr");
-            let dll_path = resolve_ort_dll(&app_root);
-            PaddleOcrV5::load(&ppocr_dir, &dll_path).map_err(|e| format!("OCR 모델 로드 실패: {e}"))
-        });
-        let engine = res.as_ref().map_err(|e| e.clone())?;
-        if let Some(c) = crop {
-            let w = rgb.width();
-            let h = rgb.height();
-            let x1 = c.x1.min(w.saturating_sub(1));
-            let y1 = c.y1.min(h.saturating_sub(1));
-            let x2 = c.x2.min(w);
-            let y2 = c.y2.min(h);
-            if x2 > x1 + 4 && y2 > y1 + 4 {
-                rgb = image::imageops::crop_imm(&rgb, x1, y1, x2 - x1, y2 - y1).to_image();
-            }
-        }
+        let rgb = decode_rgb_bytes(&bytes).map_err(|e| format!("이미지 디코딩 실패: {e}"))?;
+        drop(bytes);
+        let engine = ensure_ocr(&ocr, &app_root)?;
+        let rgb = apply_crop(rgb, crop);
+        // Started after model load: `elapsed_ms` is recognition time only.
         let t0 = Instant::now();
         let lang_refs: Vec<&str> = if langs.is_empty() {
             vec!["ko", "en"]
@@ -427,17 +405,6 @@ async fn ocr_encoded_image(
     })
     .await
     .map_err(|e| format!("OCR 워커 오류: {e}"))?
-}
-
-#[tauri::command]
-fn cmd_ocr_file(
-    path: String,
-    crop: Option<CropRect>,
-    langs: Vec<String>,
-    state: State<'_, AppState>,
-) -> Result<OcrResponse, String> {
-    let rgb = d2r_ocr::load_rgb_image(Path::new(&path)).map_err(|e| format!("이미지 열기 실패: {e}"))?;
-    run_ocr_on_rgb(rgb, crop, &langs, &state)
 }
 
 #[tauri::command]
@@ -828,18 +795,14 @@ pub fn run() {
         let _ = std::fs::create_dir_all(&dir);
         dir
     };
-    let ocr_cell: Arc<OnceLock<Result<PaddleOcrV5, String>>> = Arc::new(OnceLock::new());
+    let ocr_cell: Arc<OcrCell> = Arc::new(OnceLock::new());
 
     // Warm up PP-OCRv5 ONNX engine on a background thread right after startup for instant first OCR!
     {
         let root_bg = app_root.clone();
         let cell_bg = Arc::clone(&ocr_cell);
         std::thread::spawn(move || {
-            let _ = cell_bg.get_or_init(|| {
-                let ppocr_dir = root_bg.join("models").join("ppocr");
-                let dll_path = resolve_ort_dll(&root_bg);
-                PaddleOcrV5::load(&ppocr_dir, &dll_path).map_err(|e| format!("OCR 모델 로드 실패: {e}"))
-            });
+            let _ = ensure_ocr(&cell_bg, &root_bg);
         });
     }
 
@@ -879,7 +842,6 @@ pub fn run() {
             cmd_bootstrap,
             cmd_ocr_bytes,
             cmd_ocr_base64,
-            cmd_ocr_file,
             cmd_lookup_item,
             cmd_appraise,
             cmd_links,
@@ -939,5 +901,37 @@ mod tests {
         normalize_query_filters(&mut q);
         assert_eq!(q.filters[0].0, "fcr");
         assert_eq!(q.filters[1].0, "@res");
+    }
+
+    #[test]
+    fn filter_keys_match_listing_keys_for_pierce_and_mastery() {
+        let mut q = Query::new(Item::default());
+        for lbl in [
+            "적의 화염 저항",
+            "Enemy Cold Resistance",
+            "번개 기술 피해",
+            "타격 회복 속도",
+            "+3 전장의 함성 (야만용사 전용)",
+            "passive_fire_pierce",
+            "oskill:Battle Orders",
+            "fcr",
+        ] {
+            q.filters.push((lbl.into(), Some(5.0), None));
+        }
+        normalize_query_filters(&mut q);
+        let keys: Vec<&str> = q.filters.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "passive_fire_pierce",
+                "passive_cold_pierce",
+                "passive_ltng_mastery",
+                "fhr",
+                "3전장의함성야만용사전용",
+                "passive_fire_pierce",
+                "oskill:Battle Orders",
+                "fcr",
+            ]
+        );
     }
 }

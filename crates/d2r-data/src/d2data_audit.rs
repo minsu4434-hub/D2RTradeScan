@@ -128,7 +128,7 @@ fn props(row: &serde_json::Map<String, Value>, [code, par, min, max]: [&str; 4])
         .collect()
 }
 
-fn display(strings: &Value, key: &str) -> String {
+pub(crate) fn display(strings: &Value, key: &str) -> String {
     strings.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(key).to_string()
 }
 
@@ -173,7 +173,7 @@ fn sources(dir: &Path, strings: &Value) -> Result<Vec<Source>> {
     Ok(out)
 }
 
-fn english_strings(d2data_json: &Path) -> Result<Value> {
+pub(crate) fn english_strings(d2data_json: &Path) -> Result<Value> {
     match read_json(&d2data_json.join("allstrings-eng.json")) {
         Ok(v) => Ok(v),
         Err(_) => read_json(&d2data_json.join("localestrings-eng.json")),

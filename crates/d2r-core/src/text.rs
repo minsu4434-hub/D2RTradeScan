@@ -51,6 +51,8 @@ pub const OPTIONS: &[(&str, &[&str])] = &[
     ("hpregen", &["생명력 회복", "replenish life"]),
     ("heal_kill", &["적 처치 시 생명력"]),
     ("mana_kill", &["적 처치 시 마나"]),
+    ("item_addexperience", &["경험치 획득량", "experience gained"]),
+    ("item_reducedprices", &["상점 물품 가격 하락", "상점 물품 가격", "reduces all vendor prices", "vendor prices"]),
 ];
 
 pub fn option_display_label(key: &str) -> Option<&'static str> {

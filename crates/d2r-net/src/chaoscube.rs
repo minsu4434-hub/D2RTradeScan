@@ -1136,6 +1136,10 @@ pub fn parse_cube_api_items(payload: &Value, observed: &str, completed: bool) ->
                 "heal_kill".into()
             } else if fko.contains("적 처치 시 마나") || mko.contains("적 처치 시 마나") {
                 "mana_kill".into()
+            } else if fko.contains("경험치 획득량") || mko.contains("경험치 획득량") {
+                "item_addexperience".into()
+            } else if fko.contains("상점 물품 가격") || mko.contains("상점 물품 가격") {
+                "item_reducedprices".into()
             } else if (mko.contains("기술") || fko.contains("기술") || mko.contains("전용") || rtxt.contains("전용"))
                 && !mko.contains("모든 기술")
                 && !fko.contains("모든 기술")

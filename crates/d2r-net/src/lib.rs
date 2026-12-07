@@ -1299,6 +1299,61 @@ mod tests {
     }
 
     #[test]
+    fn chaoscube_maps_experience_and_vendor_price_options() {
+        let opt = |fko: &str, mko: &str, v: f64| {
+            serde_json::json!({
+                "on_sales_item_option_filter_name_ko": fko,
+                "on_sales_item_option_modifier_name_ko": mko,
+                "on_sales_item_option_is_fixed_value": false,
+                "on_sales_item_option_values": [{"item_option_value_number_value": v, "item_option_value_range_value": ""}]
+            })
+        };
+        let row = |id: i64, ko: &str, en: &str, opts: Vec<Value>| {
+            serde_json::json!({
+                "id": id, "onSalesBasicStatus": "IN_PROGRESS_SALE", "onSaleMarketType": "SELLOFF", "amount": 1000,
+                "onSalesItemBasicNameKo": ko, "onSalesItemBasicNameEn": en,
+                "onSalesItemBasicItemRarityType": "UNIQUE", "d2REXLadderType": "LADDER",
+                "d2REXGameModeType": "SOFTCORE", "d2REXPlatformType": "PC", "createDate": "2026-12-03T01:00:00Z",
+                "onSalesItemOptions": opts
+            })
+        };
+        let payload = serde_json::json!({"rval": {"totalCount": 3, "data": [
+            row(1, "어나이얼러스", "Annihilus", vec![opt("경험치 획득량", "경험치 획득량 +$0%", 8.0), opt("모든 저항", "모든 저항 +$0", 16.0)]),
+            row(2, "보호자의 서리", "Protector's Frost", vec![opt("경험치 획득량", "경험치 획득량 +$0%", 5.0), opt("적의 냉기 저항", "적의 냉기 저항 -$0%", -10.0)]),
+            row(3, "기드의 행운", "Gheed's Fortune", vec![opt("상점 물품 가격", "상점 물품 가격 $0% 하락", 12.0), opt("괴물에게서 얻는 금화", "괴물에게서 얻는 금화 $0% 증가", 120.0)]),
+        ]}});
+        let (rows, _) = chaoscube::parse_cube_api_items(&payload, "2026-12-05", false).expect("parse");
+        let get = |i: usize, k: &str| rows[i].options.get(k).and_then(|v| v.as_f64());
+        assert_eq!(get(0, "item_addexperience"), Some(8.0), "{:?}", rows[0].options);
+        assert_eq!(get(0, "@res"), Some(16.0), "{:?}", rows[0].options);
+        assert_eq!(get(1, "item_addexperience"), Some(5.0), "{:?}", rows[1].options);
+        assert_eq!(get(1, "passive_cold_pierce"), Some(-10.0), "{:?}", rows[1].options);
+        assert_eq!(get(2, "item_reducedprices"), Some(12.0), "{:?}", rows[2].options);
+        assert_eq!(get(2, "gf"), Some(120.0), "{:?}", rows[2].options);
+    }
+
+    #[test]
+    fn traderie_single_skill_line_is_not_its_skill_tree() {
+        let rare = |line: &str| Item {
+            ko: "분노의 바이저".into(),
+            kind: "rare".into(),
+            base: "퓨리 바이저 / Fury Visor".into(),
+            options: vec![[line.into(), "3".into(), "".into()]],
+            ..Item::default()
+        };
+        // War Cry (single skill) must never become the Warcries tree filter (prop 406).
+        for line in ["+3 전장의 함성 (야만용사 전용)", "+3 to War Cry (Barbarian Only)"] {
+            let picks = traderie::rare_auto_filters(&rare(line));
+            assert!(picks.iter().all(|(pid, _, _)| *pid != 406), "{line}: {picks:?}");
+        }
+        // A bare tree name in single-skill shape stays the tree.
+        for line in ["+3 함성 (야만용사 전용)", "함성 기술 +3 (야만용사 전용)"] {
+            let picks = traderie::rare_auto_filters(&rare(line));
+            assert_eq!(picks.first().map(|p| (p.0, p.1)), Some((406, 3)), "{line}: {picks:?}");
+        }
+    }
+
+    #[test]
     fn offline_chaoscube_api_active_and_completed_and_traderie_opt_in_policy() {
         let dict = load_dict();
         let home = std::env::temp_dir().join(format!("d2r_net_test_{}", std::process::id()));

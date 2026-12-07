@@ -98,8 +98,9 @@ pub fn canonical_check_alias(key: &str) -> &str {
     match key {
         "item_fasterattackrate" => "ias",
         "item_fastercastrate" => "fcr",
-        "item_fasterhitrecovery" => "fhr",
+        "item_fasterhitrecovery" | "item_fastergethitrate" => "fhr",
         "item_fastermovevelocity" => "frw",
+        "manarecoverybonus" => "mana_regen",
         "item_normaldamage" => "dmg",
         "item_magicbonus" => "mf",
         "item_goldbonus" => "gf",
@@ -189,6 +190,8 @@ pub fn roll_weight(key: &str) -> Option<f64> {
         "def" => Some(2.0),
         "gf" => Some(1.8),
         "mana" | "lifedrainmindam" => Some(1.7),
+        // Same as the unknown-key default the golden Uber Jewel / Annihilus grades were set with.
+        "item_addexperience" | "item_reducedprices" => Some(1.5),
         "ar" => Some(1.6),
         "manadrainmindam" => Some(1.5),
         "passive_pois_pierce" | "flat_dr" | "magic_damage_reduction" => Some(1.0),
@@ -255,6 +258,9 @@ pub fn short_label(key: &str, fallback: &str) -> String {
         "poison_res" => Some("독저"),
         "lifedrainmindam" => Some("라흡"),
         "manadrainmindam" => Some("마흡"),
+        "mana_regen" => Some("마나 재생"),
+        "item_addexperience" => Some("경험치 획득량"),
+        "item_reducedprices" => Some("상점 할인"),
         _ => None,
     };
     if let Some(s) = static_lbl {
@@ -315,16 +321,34 @@ pub struct MatchScore {
     pub tier_note: String,
 }
 
+const KO_TREE_NAMES: &[&str] = &[
+    "공격오라", "방어오라", "함성", "저주", "무술", "그림자단련", "전투숙련", "독과뼈",
+    "창과투창", "활과쇠뇌", "지속효과", "변신기술", "덫",
+];
+const EN_TREE_NAMES: &[&str] = &[
+    "traps (", "curses (", "warcries (", "martial arts (", "shadow disciplines (",
+    "offensive auras (", "defensive auras (",
+];
+
+/// A single class skill line ("+3 전장의 함성 (야만용사 전용)" = War Cry), never its skill tree.
+/// A bare tree name in that shape ("+2 함성 (야만용사 전용)") is still the tree.
+pub fn is_individual_skill_line(label: &str) -> bool {
+    if !crate::text::is_single_skill_line(label) {
+        return false;
+    }
+    let low = label.to_lowercase();
+    let head = compact(label.split('(').next().unwrap_or(""));
+    let name = STRIP_NUM_RE.replace_all(&head, "");
+    let name = name.strip_prefix("to").unwrap_or(&name);
+    !KO_TREE_NAMES.contains(&name)
+        && !EXACT_TREE_LABELS.iter().any(|(t, _)| *t == name)
+        && !EN_TREE_NAMES.iter().any(|t| low.contains(t))
+}
+
 /// The option key `item_option_map` gives a tooltip row label (`None`: not an option).
-pub(crate) fn option_row_key(label: &str, item_raw: &str) -> Option<String> {
-    let ko_trees = [
-        "공격오라", "방어오라", "함성", "저주", "무술", "그림자단련", "전투숙련", "독과뼈",
-        "창과투창", "활과쇠뇌", "지속효과", "변신기술", "덫",
-    ];
-    let en_trees = [
-        "traps (", "curses (", "warcries (", "martial arts (", "shadow disciplines (",
-        "offensive auras (", "defensive auras (",
-    ];
+pub fn option_row_key(label: &str, item_raw: &str) -> Option<String> {
+    let ko_trees = KO_TREE_NAMES;
+    let en_trees = EN_TREE_NAMES;
     let skip_prefixes = ["필요힘", "필요민첩", "대상의", "악마에게", "언데드에게", "한손피해", "양손피해"];
     let c = compact(label);
     let low = label.to_lowercase();
@@ -366,13 +390,7 @@ pub(crate) fn option_row_key(label: &str, item_raw: &str) -> Option<String> {
         "oskill:Battle Command".to_string()
     } else if c.contains("전투의함성") || low.contains("battle cry") {
         "oskill:Battle Cry".to_string()
-    } else if crate::text::is_single_skill_line(label) && {
-        // A bare tree name in that shape ("+2 함성 (야만용사 전용)") is still the tree.
-        let head = compact(label.split('(').next().unwrap_or(""));
-        let name = STRIP_NUM_RE.replace_all(&head, "");
-        let name = name.strip_prefix("to").unwrap_or(&name);
-        !ko_trees.contains(&name) && !EXACT_TREE_LABELS.iter().any(|(t, _)| *t == name) && !en_trees.iter().any(|t| low.contains(t))
-    } {
+    } else if is_individual_skill_line(label) {
         // "+3 전장의 함성 (야만용사 전용)" is War Cry, not the Warcries tree ("함성").
         option_key(label)
     } else if ((c.contains("기술")

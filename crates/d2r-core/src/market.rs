@@ -159,8 +159,11 @@ impl AnchorSolver {
         Some(Self::nearest_quantile(&pool, self.agg_quantile))
     }
 
-    /// One layered propagation: seed from single-item anchor offers, then value every item whose
-    /// offers are all known, repeating until nothing changes. Unvalued items are left out.
+    /// Seed from single-item anchor offers, then relax monotonically (Bellman-Ford style): every
+    /// pass evaluates each non-seed item from the previous pass's values and updates it only when
+    /// newly valued or strictly cheaper (so a cheaper `OR` alternative valued later still lowers
+    /// it and input order never matters, while positive-sum cycles can never diverge upward).
+    /// Unvalued items are left out.
     pub fn appraise(&self, trades: &IndexMap<String, Vec<Trade>>) -> IndexMap<String, f64> {
         let mut values: IndexMap<String, f64> = IndexMap::new();
         values.insert(self.anchor.clone(), 1.0);
@@ -179,15 +182,21 @@ impl AnchorSolver {
                 }
             }
         }
+        let seeds: BTreeSet<String> = values.keys().cloned().collect();
         for _ in 0..self.max_iters {
+            let prev = values.clone();
             let mut changed = false;
             for (item, list) in trades {
-                if values.contains_key(item) {
+                if seeds.contains(item) {
                     continue;
                 }
                 let units: Vec<(f64, f64)> =
-                    list.iter().filter_map(|t| Self::unit_cost(t, &values).map(|u| (t.0, u))).collect();
-                if let Some(v) = self.aggregate(&units) {
+                    list.iter().filter_map(|t| Self::unit_cost(t, &prev).map(|u| (t.0, u))).collect();
+                let Some(v) = self.aggregate(&units) else { continue };
+                let improved = prev
+                    .get(item)
+                    .is_none_or(|&old| v < old - 1e-9 * old.abs().max(1.0));
+                if improved {
                     values.insert(item.clone(), v);
                     changed = true;
                 }
@@ -341,6 +350,46 @@ mod tests {
         trades.insert("Lo".into(), vec![(2.0, vec![one(1.0, "Jah")])]);
         let v = AnchorSolver::new("Ist").appraise(&trades);
         assert_eq!((v["Ist"], v["Ber"], v["Jah"], v["Lo"]), (1.0, 4.0, 6.0, 3.0));
+    }
+
+    #[test]
+    fn solver_is_order_independent_for_later_cheaper_alternatives() {
+        // Ber = 1; Zod sells for 100 Ber OR 1 Lo; Lo sells for 1 Ber. Zod must be 1 in both orders.
+        let zod: (String, Vec<Trade>) =
+            ("Zod".into(), vec![(1.0, vec![vec![(100.0, "Ber".into())], vec![(1.0, "Lo".into())]])]);
+        let lo: (String, Vec<Trade>) = ("Lo".into(), vec![(1.0, vec![vec![(1.0, "Ber".into())]])]);
+        for order in [[zod.clone(), lo.clone()], [lo, zod]] {
+            let trades: IndexMap<String, Vec<Trade>> = order.into_iter().collect();
+            let v = AnchorSolver::new("Ber").appraise(&trades);
+            assert_eq!((v["Ber"], v["Lo"], v["Zod"]), (1.0, 1.0, 1.0), "{:?}", trades.keys());
+            assert_eq!(AnchorSolver::new("Ber").solve_with_trimming(&trades, 2)["Zod"], 1.0);
+        }
+    }
+
+    #[test]
+    fn solver_does_not_diverge_on_positive_cycles() {
+        // Ber = 1; Lo has trades (2 Ber) and (Jah + Ber); Jah has (Lo + Ber).
+        // Must converge finitely to Lo=2, Jah=3 regardless of max_iters (no upward cycle drift).
+        let mut trades: IndexMap<String, Vec<Trade>> = IndexMap::new();
+        trades.insert(
+            "Lo".into(),
+            vec![
+                (1.0, vec![vec![(2.0, "Ber".into())]]),
+                (1.0, vec![vec![(1.0, "Jah".into()), (1.0, "Ber".into())]]),
+            ],
+        );
+        trades.insert(
+            "Jah".into(),
+            vec![(1.0, vec![vec![(1.0, "Lo".into()), (1.0, "Ber".into())]])],
+        );
+        let mut s50 = AnchorSolver::new("Ber");
+        s50.max_iters = 50;
+        let mut s100 = AnchorSolver::new("Ber");
+        s100.max_iters = 100;
+        let v50 = s50.appraise(&trades);
+        let v100 = s100.appraise(&trades);
+        assert_eq!((v50["Lo"], v50["Jah"]), (2.0, 3.0));
+        assert_eq!((v100["Lo"], v100["Jah"]), (2.0, 3.0));
     }
 
     #[test]

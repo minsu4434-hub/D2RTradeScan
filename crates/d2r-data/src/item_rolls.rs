@@ -14,7 +14,7 @@
 //! matcher reads affix lines exactly like unique-item lines. Properties without a known key (charged
 //! skills, elemental damage pairs, per-level stats, ...) are left out.
 
-use crate::d2data_audit::{int, read_json, rows, skill_tabs, text};
+use crate::d2data_audit::{display, english_strings, int, read_json, rows, skill_tabs, text};
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -241,9 +241,13 @@ pub fn build(d2data_json: &Path, skill_strings: &Path, data_dir: &Path) -> Resul
         }
     }
 
+    // `Name` is a string key, sometimes misspelled ("of the Colosuss"); the dictionary's affix
+    // entries use the displayed English name ("of the Colossus").
+    let eng = english_strings(d2data_json)?;
     for (file, role) in [("magicprefix.json", "prefix"), ("magicsuffix.json", "suffix"), ("automagic.json", "auto")] {
         for row in rows(&read_json(&d2data_json.join(file))?) {
-            let Some(name) = text(row, "Name") else { continue };
+            let Some(key) = text(row, "Name") else { continue };
+            let name = display(&eng, key);
             // Pre-expansion / disabled rows have spawnable != 1 or frequency <= 0 (blank = 0 in D2R).
             if int(row, "spawnable") != Some(1) || int(row, "frequency").unwrap_or(0) <= 0 {
                 continue;
@@ -255,7 +259,7 @@ pub fn build(d2data_json: &Path, skill_strings: &Path, data_dir: &Path) -> Resul
             let group = if role == "auto" { int(row, "group").unwrap_or(0) as i32 } else { 0 };
             rolls.affixes.push(AffixRolls(
                 role.to_string(),
-                name.to_string(),
+                name,
                 group,
                 types(row, "itype"),
                 types(row, "etype"),

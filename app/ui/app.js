@@ -1207,11 +1207,17 @@ $('btn-open-browser').addEventListener('click', async () => {
     setStatus('아이템을 먼저 선택하거나 인식해 주세요.');
     return;
   }
-  const links = await invoke('cmd_links', { query });
-  const firstLink = links.chaoscube?.[0] || links.traderie?.[0];
-  if (firstLink) {
+  try {
+    const links = await invoke('cmd_links', { query });
+    const firstLink = links.chaoscube?.[0] || links.traderie?.[0];
+    if (!firstLink) {
+      setStatus('열 수 있는 거래소 링크가 없습니다.');
+      return;
+    }
     await invoke('cmd_open_url', { url: firstLink.url });
     setStatus(`브라우저로 열기: ${firstLink.label}`);
+  } catch (e) {
+    setStatus(`브라우저 열기 실패: ${e}`);
   }
 });
 
